@@ -1385,7 +1385,7 @@ function drawScene() {
 
   // Draw On-Canvas Rotatable Torsion Overlay (φ, ψ, χ) & Bonded Highlight Badges ABOVE atoms
   state.torsionHitboxes = [];
-  if (state.showTorsions && stage >= 4 && res.rotatable_torsions && res.rotatable_torsions.length > 0) {
+  if (state.showTorsions && !focusSel && stage >= 4 && res.rotatable_torsions && res.rotatable_torsions.length > 0) {
     drawRotatableTorsionsOverlay(proj, res, t, pal, focusSel);
   }
   if (focusSel) {

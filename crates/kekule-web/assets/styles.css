@@ -1210,6 +1210,23 @@ html[data-theme="light"] .bonded-card.selected {
   font-weight: 650;
 }
 
+.stage-hud-top .mini-pill,
+.stage-hud-top .seg-btn,
+.stage-hud-top .stage-badge,
+.stage-hud-top .stage-title {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.stage-hud-top .mini-pill {
+  padding: 5px 10px;
+}
+
+.stage-hud-top .canvas-controls {
+  flex-wrap: nowrap;
+  gap: 6px;
+}
+
 .lig-badges {
   display: flex;
   align-items: center;
