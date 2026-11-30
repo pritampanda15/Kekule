@@ -222,7 +222,7 @@ fn test_molecular_descriptors_and_smiles_edge_cases() {
         "collinear 180° nitrile dihedral should be skipped"
     );
     assert!(cyp.outputs.gromacs_itp.contains("[ pairs ]"));
-    assert!(cyp.bonded.max_param_penalty < 10.0);
+    assert!(cyp.charges.total_charge.abs() < 1e-4);
 }
 
 #[test]

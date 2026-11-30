@@ -407,23 +407,22 @@ fn mm_energy_without_target_kcal(
         })
         .collect();
 
-    let n = mol.atoms.len();
-    for i in 0..n {
+    for (i, atom_i) in mol.atoms.iter().enumerate() {
         let (si, ei, s14i, e14i) = nb_by_type
-            .get(mol.atoms[i].cgenff_type.as_str())
+            .get(atom_i.cgenff_type.as_str())
             .copied()
             .unwrap_or((3.4, 0.07, 3.4, 0.07));
-        let qi = mol.atoms[i].partial_charge;
-        for j in (i + 1)..n {
+        let qi = atom_i.partial_charge;
+        for (j, atom_j) in mol.atoms.iter().enumerate().skip(i + 1) {
             if excl.contains(&(i, j)) {
                 continue;
             }
             let r = dist(i, j).max(0.5);
-            let qj = mol.atoms[j].partial_charge;
+            let qj = atom_j.partial_charge;
             e += COULOMB_KCAL_ANGSTROM * qi * qj / r;
 
             let (sj, ej, s14j, e14j) = nb_by_type
-                .get(mol.atoms[j].cgenff_type.as_str())
+                .get(atom_j.cgenff_type.as_str())
                 .copied()
                 .unwrap_or((3.4, 0.07, 3.4, 0.07));
             let (s_ij, e_ij) = if pairs_14.contains(&(i, j)) {
