@@ -325,15 +325,34 @@ pub fn write_gromacs_itp(mol: &Molecule, bonded: &BondedParameters) -> String {
         );
     }
 
-    // 1-4 pairs (derived from proper dihedrals endpoints)
-    let mut pairs: Vec<(usize, usize)> = bonded
-        .dihedrals
-        .iter()
-        .map(|d| {
-            let (x, y) = (d.atoms[0], d.atoms[3]);
-            if x < y { (x, y) } else { (y, x) }
-        })
-        .collect();
+    // 1-4 pairs derived directly from topological 3-bond paths (preserves 1-4 nonbonded pairs
+    // even across linear sp nitriles/alkynes where the singular 180° dihedral is skipped)
+    let real_n = mol.atoms.iter().filter(|a| !a.is_lone_pair).count();
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); real_n];
+    for b in &mol.bonds {
+        if b.a < real_n && b.b < real_n {
+            adj[b.a].push(b.b);
+            adj[b.b].push(b.a);
+        }
+    }
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    for b in &mol.bonds {
+        if b.a >= real_n || b.b >= real_n {
+            continue;
+        }
+        let (j, k) = (b.a, b.b);
+        for &i in &adj[j] {
+            if i == k {
+                continue;
+            }
+            for &l in &adj[k] {
+                if l == j || l == i {
+                    continue;
+                }
+                pairs.push(if i < l { (i, l) } else { (l, i) });
+            }
+        }
+    }
     pairs.sort_unstable();
     pairs.dedup();
     // Filter out 1-2 and 1-3 pairs (important in 5-membered rings!)

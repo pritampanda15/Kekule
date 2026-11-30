@@ -411,6 +411,18 @@ pub fn assign_bonded_parameters_cached(
     let angles: Vec<AssignedAngle> = angle_tuples.iter().map(map_angle).collect();
 
     // 3. Enumerate Proper Dihedrals (a - b - c - d, canonicalized by atom index)
+    // Skip collinear 180° sp-hybridized centers (nitriles CG1N1, alkynes CG1T*, ketenes/allenes)
+    // where a triple bond or linear sp geometry makes the dihedral plane undefined (CHARMM/GROMACS standard).
+    let is_linear_sp = |idx: usize| -> bool {
+        let a = &mol.atoms[idx];
+        a.cgenff_type.starts_with("CG1")
+            || a.cgenff_type.starts_with("NG1")
+            || (a.degree == 2
+                && mol.bonds.iter().any(|bd| {
+                    (bd.a == idx || bd.b == idx) && bd.kekule_order == BondOrder::Triple
+                }))
+    };
+
     let mut dihedral_tuples = Vec::new();
     let mut seen_dih: HashSet<(usize, usize, usize, usize)> = HashSet::new();
     for bond in &mol.bonds {
@@ -418,6 +430,9 @@ pub fn assign_bonded_parameters_cached(
             continue;
         }
         let (b, c) = (bond.a, bond.b);
+        if is_linear_sp(b) || is_linear_sp(c) {
+            continue;
+        }
         for &a in &adj[b] {
             if a == c {
                 continue;

@@ -211,4 +211,16 @@ fn test_molecular_descriptors_and_smiles_edge_cases() {
         .warnings
         .iter()
         .any(|w| w.contains("disconnected fragments")));
+
+    // Linear sp nitrile (C#N) skips collinear 180° singular dihedrals while keeping 1-4 [ pairs ]
+    let cyp = engine.parameterize("N#Cc1cccnc1 3CYP", Some("3cyp.smi")).unwrap();
+    assert!(
+        !cyp.bonded
+            .dihedrals
+            .iter()
+            .any(|d| d.types[1] == "CG1N1" || d.types[2] == "CG1N1"),
+        "collinear 180° nitrile dihedral should be skipped"
+    );
+    assert!(cyp.outputs.gromacs_itp.contains("[ pairs ]"));
+    assert!(cyp.bonded.max_param_penalty < 10.0);
 }
