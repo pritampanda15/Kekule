@@ -99,9 +99,10 @@ impl KekuleWasm {
         let mut report = kekule_core::refine::fit_fourier_torsion(&res.molecule, &res.bonded, &dih, &pts)
             .map_err(|e| JsValue::from_str(&e))?;
         report.raw_scan_log = Some(scan_text.to_string());
-        kekule_core::refine::apply_refined_dihedral(
+        kekule_core::refine::apply_refined_dihedral_for_bond(
             &mut res,
             &dih.types,
+            Some([dih.atoms[1], dih.atoms[2]]),
             report.fitted_terms.clone(),
         );
         let payload = serde_json::json!({

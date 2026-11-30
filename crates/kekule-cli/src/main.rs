@@ -358,7 +358,12 @@ fn run_refine_command(
         let mut report = kekule_core::refine::fit_fourier_torsion(&res.molecule, &res.bonded, dih, &pts)?;
         report.raw_scan_log = Some(scan_text);
         print_refinement_report(&report);
-        kekule_core::refine::apply_refined_dihedral(&mut res, &dih.types, report.fitted_terms.clone());
+        kekule_core::refine::apply_refined_dihedral_for_bond(
+            &mut res,
+            &dih.types,
+            Some([dih.atoms[1], dih.atoms[2]]),
+            report.fitted_terms.clone(),
+        );
         reports.push(report);
     } else {
         for (idx, dih) in targets.iter().enumerate() {
@@ -380,7 +385,12 @@ fn run_refine_command(
                 cli.steps,
             )?;
             print_refinement_report(&report);
-            kekule_core::refine::apply_refined_dihedral(&mut res, &dih.types, report.fitted_terms.clone());
+            kekule_core::refine::apply_refined_dihedral_for_bond(
+            &mut res,
+            &dih.types,
+            Some([dih.atoms[1], dih.atoms[2]]),
+            report.fitted_terms.clone(),
+        );
             reports.push(report);
         }
     }

@@ -319,9 +319,10 @@ async fn refine_fit_handler(
     match kekule_core::refine::fit_fourier_torsion(&res.molecule, &res.bonded, &dih, &pts) {
         Ok(mut report) => {
             report.raw_scan_log = Some(req.scan_text);
-            kekule_core::refine::apply_refined_dihedral(
+            kekule_core::refine::apply_refined_dihedral_for_bond(
                 &mut res,
                 &dih.types,
+                Some([dih.atoms[1], dih.atoms[2]]),
                 report.fitted_terms.clone(),
             );
             let saved_dir = save_refined_bundle_to_disk(&state.refine_dir, &res, &report);
@@ -368,9 +369,10 @@ async fn refine_xtb_handler(
 
     match run {
         Ok(Ok(report)) => {
-            kekule_core::refine::apply_refined_dihedral(
+            kekule_core::refine::apply_refined_dihedral_for_bond(
                 &mut res,
                 &dih.types,
+                Some([dih.atoms[1], dih.atoms[2]]),
                 report.fitted_terms.clone(),
             );
             let saved_dir = save_refined_bundle_to_disk(&state.refine_dir, &res, &report);

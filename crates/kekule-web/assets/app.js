@@ -702,6 +702,11 @@ async function exportQmScan(atoms, types, engineKind) {
   }
 }
 
+function isQmRefinedDihedral(d) {
+  const tag = d?.source_types?.[0];
+  return tag === 'QM-FITTED' || tag === 'QM-VALIDATED';
+}
+
 function renderBondedList(res) {
   const container = document.getElementById('bonded-list');
   container.innerHTML = '';
@@ -715,15 +720,19 @@ function renderBondedList(res) {
     }
     for (const tor of torsions) {
       const key = `tor:${tor.atoms.join('-')}`;
+      const dihObj = findDihedralForAtoms(res, tor.atoms);
+      const qmDone = isQmRefinedDihedral(dihObj);
       const card = document.createElement('div');
       card.className = 'bonded-card';
+      card.classList.toggle('qm-refined', qmDone);
       card.classList.toggle('selected', state.selectedBonded?.key === key);
       const pClass = tor.penalty < 10 ? 'pen-low' : tor.penalty < 50 ? 'pen-mid' : 'pen-high';
       const warnClass = tor.penalty > 50 ? 'warn' : '';
+      const badgeLabel = qmDone ? 'QM-REFINED · 0.0' : `PEN ${tor.penalty.toFixed(1)}`;
       card.innerHTML = `
         <div class="bc-top">
           <span class="bc-types">${escapeHtml(tor.label)} · ${tor.atom_names.join('–')}</span>
-          <span class="pen-pill ${pClass}">PEN ${tor.penalty.toFixed(1)}</span>
+          <span class="pen-pill ${pClass}">${badgeLabel}</span>
         </div>
         <div class="bc-atoms">${escapeHtml(tor.role)} · ${tor.types.join('–')}</div>
         <div class="bc-vals">Angle = ${tor.angle_deg >= 0 ? '+' : ''}${tor.angle_deg.toFixed(1)}° · Barrier ΔE = ${tor.barrier_kcal.toFixed(2)} kcal/mol</div>
@@ -735,8 +744,8 @@ function renderBondedList(res) {
       `;
       card.querySelector('[data-qm="refine"]').addEventListener('click', (e) => {
         e.stopPropagation();
-        const dihObj = findDihedralForAtoms(res, tor.atoms);
-        if (dihObj) openRefineModal(dihObj);
+        const dih = findDihedralForAtoms(res, tor.atoms);
+        if (dih) openRefineModal(dih);
       });
       card.querySelector('[data-qm="orca"]').addEventListener('click', (e) => {
         e.stopPropagation();
@@ -747,7 +756,7 @@ function renderBondedList(res) {
         exportQmScan(tor.atoms, tor.types, 'xtb');
       });
       card.addEventListener('click', () => {
-        const dihObj = findDihedralForAtoms(res, tor.atoms);
+        const dih = findDihedralForAtoms(res, tor.atoms);
         setSelectedBonded({
           kind: 'dihedral',
           key,
@@ -755,30 +764,62 @@ function renderBondedList(res) {
           label: `${tor.label} = ${tor.angle_deg >= 0 ? '+' : ''}${tor.angle_deg.toFixed(1)}°`,
           detail: `${tor.role} · ΔE ${tor.barrier_kcal.toFixed(1)} kcal/mol`,
           penalty: tor.penalty,
-          dihedralObj: dihObj,
+          dihedralObj: dih,
         });
       });
       container.appendChild(card);
     }
   } else if (mode === 'dihedrals') {
-    const sorted = [...res.bonded.dihedrals].sort((a, b) => b.penalty - a.penalty);
+    const qmCount = res.bonded.dihedrals.filter(isQmRefinedDihedral).length;
+    const maxDihPen = res.bonded.dihedrals.reduce((m, d) => Math.max(m, d.penalty), 0);
+    const bar = document.createElement('div');
+    bar.className = 'bonded-summary-bar mono';
+    bar.innerHTML = `<span>Max dihedral penalty: <strong>${maxDihPen.toFixed(1)}</strong></span>${qmCount > 0 ? `<span class="qm-count">${qmCount} QM-refined (0.0)</span>` : `<span>${res.bonded.dihedrals.length} dihedrals</span>`}`;
+    container.appendChild(bar);
+
+    // Pin QM-refined dihedrals right at the top so the penalty drop is immediately visible, then sort remaining by highest penalty first
+    const sorted = [...res.bonded.dihedrals].sort((a, b) => {
+      const qa = isQmRefinedDihedral(a) ? 1 : 0;
+      const qb = isQmRefinedDihedral(b) ? 1 : 0;
+      if (qa !== qb) return qb - qa;
+      return b.penalty - a.penalty;
+    });
     for (const d of sorted) {
       const key = `dih:${d.atoms.join('-')}`;
+      const qmTag = d.source_types?.[0];
+      const qmDone = qmTag === 'QM-FITTED' || qmTag === 'QM-VALIDATED';
       const card = document.createElement('div');
       card.className = 'bonded-card';
+      card.classList.toggle('qm-refined', qmDone);
       card.classList.toggle('selected', state.selectedBonded?.key === key);
       const pClass = d.penalty < 10 ? 'pen-low' : d.penalty < 50 ? 'pen-mid' : 'pen-high';
       const warnClass = d.penalty > 50 ? 'warn' : '';
       const termsStr = d.terms.map((t) => `n=${t.n}: k=${t.kchi.toFixed(2)}, δ=${t.delta.toFixed(0)}°`).join('  |  ');
       const liveAng = computeDihedralAngleDeg(res.molecule, d.atoms);
+      const pillText =
+        qmTag === 'QM-FITTED'
+          ? 'QM-REFINED · 0.0'
+          : qmTag === 'QM-VALIDATED'
+            ? 'QM-BOND · 0.0'
+            : d.exact
+              ? 'EXACT'
+              : `PEN ${d.penalty.toFixed(1)}`;
+      const sourceLine =
+        qmTag === 'QM-FITTED'
+          ? '<div class="bc-analog qm-ok">QM-fitted CHARMM36 Fourier terms · penalty → 0.0</div>'
+          : qmTag === 'QM-VALIDATED'
+            ? '<div class="bc-analog qm-ok">QM-validated via scanned central bond · penalty → 0.0</div>'
+            : d.source_types
+              ? `<div class="bc-analog">Analog ← ${d.source_types.join('–')}</div>`
+              : '';
       card.innerHTML = `
         <div class="bc-top">
           <span class="bc-types">${d.types.join(' – ')}</span>
-          <span class="pen-pill ${pClass}">${d.exact ? 'EXACT' : `PEN ${d.penalty.toFixed(1)}`}</span>
+          <span class="pen-pill ${pClass}">${pillText}</span>
         </div>
         <div class="bc-atoms">${d.atom_names.join('–')} · φ = ${liveAng >= 0 ? '+' : ''}${liveAng.toFixed(1)}° · ${d.terms.length} term(s)</div>
         <div class="bc-vals">${termsStr}</div>
-        ${d.source_types ? `<div class="bc-analog">Analog ← ${d.source_types.join('–')}</div>` : ''}
+        ${sourceLine}
         <div class="bc-actions">
           <button class="qm-btn refine" data-qm="refine">Refine QM</button>
           <button class="qm-btn ${warnClass}" data-qm="orca">ORCA Scan</button>
@@ -2721,15 +2762,6 @@ function applyRefinedPayload(payload) {
     }
   }
 
-  // Refresh Stage 7 line-count summary so the canvas toast reflects patched outputs
-  if (updated_result.stages && updated_result.stages.length >= 7) {
-    const strLines = (updated_result.outputs.charmm_str || '').split('\n').length;
-    const itpLines = (updated_result.outputs.gromacs_itp || '').split('\n').length;
-    const xmlLines = (updated_result.outputs.openmm_xml || '').split('\n').length;
-    updated_result.stages[6].detail =
-      `CHARMM .str: ${strLines} lines · GROMACS .itp (funct 5 UB + funct 9 + vsites2): ${itpLines} lines · OpenMM .xml: ${xmlLines} lines (QM-refined)`;
-  }
-
   // Update sidebar max-penalty badge if an uploaded molecule is active
   const activeUpload = state.uploaded.find((u) => u.id === state.activeExampleId);
   if (activeUpload) {
@@ -2754,9 +2786,12 @@ function applyRefinedPayload(payload) {
   }
 
   updateSidebarMetrics(updated_result);
+  buildTimelineRibbon(updated_result);
   renderSmilesAndTorsionsBar(updated_result);
   renderAtomsTable(updated_result);
   renderBondedList(updated_result);
+  const bondedEl = document.getElementById('bonded-list');
+  if (bondedEl) bondedEl.scrollTop = 0;
   renderExportCode(updated_result);
   syncStageHUD();
 

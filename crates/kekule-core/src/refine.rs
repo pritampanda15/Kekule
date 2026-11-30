@@ -629,6 +629,19 @@ pub fn apply_refined_dihedral(
     target_types: &[String; 4],
     fitted_terms: Vec<DihedralTerm>,
 ) {
+    apply_refined_dihedral_for_bond(res, target_types, None, fitted_terms);
+}
+
+/// Patch a `ParameterizationResult` in-place with QM-fitted Fourier terms for a dihedral quartet type,
+/// and (when `central_bond` is provided) mark sibling dihedrals sharing that exact scanned central bond
+/// as QM-validated (`penalty = 0.0`, keeping their terms untouched so total `MM_rest + fitted` energy
+/// stays identical to the QM curve).
+pub fn apply_refined_dihedral_for_bond(
+    res: &mut ParameterizationResult,
+    target_types: &[String; 4],
+    central_bond: Option<[usize; 2]>,
+    fitted_terms: Vec<DihedralTerm>,
+) {
     let target_key = ForceField::canonical_dihedral_key(
         &target_types[0],
         &target_types[1],
@@ -648,6 +661,19 @@ pub fn apply_refined_dihedral(
                 "REFINED".into(),
                 "0.0".into(),
             ]);
+        } else if let Some([b1, b2]) = central_bond {
+            let same_bond =
+                (d.atoms[1] == b1 && d.atoms[2] == b2) || (d.atoms[1] == b2 && d.atoms[2] == b1);
+            if same_bond && d.penalty > 0.0 {
+                d.penalty = 0.0;
+                d.exact = true;
+                d.source_types = Some([
+                    "QM-VALIDATED".into(),
+                    "BOND".into(),
+                    "SCAN".into(),
+                    "0.0".into(),
+                ]);
+            }
         }
     }
 
@@ -666,6 +692,28 @@ pub fn apply_refined_dihedral(
                 "0.0".into(),
             ]);
             found_missing = true;
+        } else {
+            // If all dihedrals of this quartet type in the molecule now have penalty 0.0, drop its missing penalty too
+            let max_type_pen = res
+                .bonded
+                .dihedrals
+                .iter()
+                .filter(|d| {
+                    ForceField::canonical_dihedral_key(&d.types[0], &d.types[1], &d.types[2], &d.types[3])
+                        == k
+                })
+                .map(|d| d.penalty)
+                .fold(0.0f64, f64::max);
+            if max_type_pen == 0.0 && md.penalty > 0.0 {
+                md.penalty = 0.0;
+                md.exact = true;
+                md.source_types = Some([
+                    "QM-VALIDATED".into(),
+                    "BOND".into(),
+                    "SCAN".into(),
+                    "0.0".into(),
+                ]);
+            }
         }
     }
     if !found_missing {
@@ -707,7 +755,7 @@ pub fn apply_refined_dihedral(
         exact_terms as f64 / total_terms as f64
     };
 
-    // Refresh rotatable torsions, warnings, and regenerate all 7 output files
+    // Refresh rotatable torsions, warnings, stage telemetry, and regenerate all 7 output files
     res.rotatable_torsions = compute_rotatable_torsions(&res.molecule, &res.bonded);
     let overall_max = res.charges.max_charge_penalty.max(res.bonded.max_param_penalty);
     res.descriptors
@@ -725,6 +773,27 @@ pub fn apply_refined_dihedral(
         &res.bonded,
         res.charges.max_charge_penalty,
     );
+    if res.stages.len() >= 7 {
+        res.stages[5].highlight = format!(
+            "{:.0}% exact · max penalty {:.1}",
+            res.bonded.exact_match_ratio * 100.0,
+            res.bonded.max_param_penalty
+        );
+        res.stages[6].details = vec![
+            format!(
+                "CHARMM .str: {} lines",
+                res.outputs.charmm_str.lines().count()
+            ),
+            format!(
+                "GROMACS .itp (funct 5 UB + funct 9 + vsites2): {} lines",
+                res.outputs.gromacs_itp.lines().count()
+            ),
+            format!(
+                "OpenMM .xml: {} lines (QM-refined)",
+                res.outputs.openmm_xml.lines().count()
+            ),
+        ];
+    }
 }
 
 /// Execute a live local GFN2-xTB relaxed torsion scan (`xtb`) and fit CHARMM36 Fourier terms.
