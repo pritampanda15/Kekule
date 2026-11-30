@@ -1,0 +1,28 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+
+# OS & editor junk
+.DS_Store
+*.swp
+.idea/
+.vscode/
+
+# User ligands, outputs, and local toppar caches (never commit proprietary ligands or external toppar archives)
+kSEBO1/
+kSEBO1.zip
+*.str
+*.itp
+*.prm
+*.gro
+*.mol2
+*.sdf
+*.pdb
+*.err
+*.zip
+*.tgz
+kekule_out/
+cgenff_out/
+out_*/
+.kekule-cache/
+.cgenff-rs-cache/

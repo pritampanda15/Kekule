@@ -1,0 +1,230 @@
+use axum::{
+    extract::State,
+    http::{header, StatusCode},
+    response::{Html, IntoResponse, Response},
+    routing::{get, post},
+    Json, Router,
+};
+use clap::Parser;
+use kekule_core::{
+    benchmark::benchmark_against_loaded_rtf, examples::builtin_examples,
+    toppar::fetch_official_cgenff_toppar, KekuleEngine,
+};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
+
+const INDEX_HTML: &str = include_str!("../assets/index.html");
+const STYLES_CSS: &str = include_str!("../assets/styles.css");
+const APP_JS: &str = include_str!("../assets/app.js");
+const LOGO_PNG: &[u8] = include_bytes!("../../../assets/kekule-logo.png");
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "kekule-studio",
+    version,
+    about = "Kekulé Studio: Apple-design interactive motion-graphics studio for CHARMM36-compatible ligand parameterization"
+)]
+struct Cli {
+    /// Port to bind the local studio server
+    #[arg(short, long, default_value_t = 8787)]
+    port: u16,
+
+    /// Optional path to official CHARMM36 top_all36_cgenff.rtf
+    #[arg(long)]
+    rtf: Option<PathBuf>,
+
+    /// Optional path to official CHARMM36 par_all36_cgenff.prm
+    #[arg(long)]
+    prm: Option<PathBuf>,
+}
+
+struct AppState {
+    engine: RwLock<KekuleEngine>,
+}
+
+#[derive(Deserialize)]
+struct ParameterizeRequest {
+    content: String,
+    filename: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct LoadForceFieldRequest {
+    label: Option<String>,
+    rtf: Option<String>,
+    prm: Option<String>,
+}
+
+#[derive(Serialize)]
+struct ErrorBody {
+    error: String,
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let cli = Cli::parse();
+
+    let rtf_str = cli.rtf.as_ref().map(fs::read_to_string).transpose()?;
+    let prm_str = cli.prm.as_ref().map(fs::read_to_string).transpose()?;
+
+    let engine = if rtf_str.is_some() || prm_str.is_some() {
+        KekuleEngine::from_rtf_and_prm(
+            "Custom CHARMM36 RTF/PRM",
+            rtf_str.as_deref(),
+            prm_str.as_deref(),
+        )
+    } else {
+        KekuleEngine::auto_load()
+    };
+
+    let stats = engine.forcefield.stats();
+    let state = Arc::new(AppState {
+        engine: RwLock::new(engine),
+    });
+
+    let app = Router::new()
+        .route("/", get(serve_index))
+        .route("/styles.css", get(serve_css))
+        .route("/app.js", get(serve_js))
+        .route("/logo.png", get(serve_logo))
+        .route("/api/examples", get(get_examples))
+        .route("/api/forcefield", get(get_forcefield_stats))
+        .route("/api/forcefield/load", post(load_custom_forcefield))
+        .route("/api/forcefield/fetch-official", post(fetch_official_handler))
+        .route("/api/benchmark", get(run_benchmark_handler))
+        .route("/api/parameterize", post(parameterize_handler))
+        .with_state(state);
+
+    let addr = SocketAddr::from(([127, 0, 0, 1], cli.port));
+    println!(
+        "Kekulé Studio running at http://{} ({} MASS, {} RESI, {} bonds, {} angles, {} dihedral groups)",
+        addr,
+        stats.mass_count,
+        stats.resi_count,
+        stats.bond_count,
+        stats.angle_count,
+        stats.dihedral_group_count
+    );
+
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    axum::serve(listener, app).await?;
+    Ok(())
+}
+
+async fn serve_index() -> Html<&'static str> {
+    Html(INDEX_HTML)
+}
+
+async fn serve_css() -> Response {
+    (
+        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+        STYLES_CSS,
+    )
+        .into_response()
+}
+
+async fn serve_js() -> Response {
+    (
+        [(
+            header::CONTENT_TYPE,
+            "application/javascript; charset=utf-8",
+        )],
+        APP_JS,
+    )
+        .into_response()
+}
+
+async fn serve_logo() -> Response {
+    ([(header::CONTENT_TYPE, "image/png")], LOGO_PNG).into_response()
+}
+
+async fn get_examples() -> impl IntoResponse {
+    Json(builtin_examples())
+}
+
+async fn get_forcefield_stats(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let eng = state.engine.read().unwrap();
+    Json(eng.forcefield.stats())
+}
+
+async fn load_custom_forcefield(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<LoadForceFieldRequest>,
+) -> impl IntoResponse {
+    let label = req
+        .label
+        .unwrap_or_else(|| "Custom CHARMM36 RTF/PRM".to_string());
+    let new_engine = KekuleEngine::from_rtf_and_prm(
+        label,
+        req.rtf.as_deref(),
+        req.prm.as_deref(),
+    );
+    let stats = new_engine.forcefield.stats();
+    *state.engine.write().unwrap() = new_engine;
+    Json(stats)
+}
+
+async fn fetch_official_handler(State(state): State<Arc<AppState>>) -> Response {
+    let fetched = tokio::task::spawn_blocking(|| {
+        let cached = fetch_official_cgenff_toppar(false)?;
+        let rtf = fs::read_to_string(&cached.rtf_path).map_err(|e| {
+            kekule_core::toppar::TopparFetchError::Io(cached.rtf_path.display().to_string(), e)
+        })?;
+        let prm = fs::read_to_string(&cached.prm_path).map_err(|e| {
+            kekule_core::toppar::TopparFetchError::Io(cached.prm_path.display().to_string(), e)
+        })?;
+        Ok::<_, kekule_core::toppar::TopparFetchError>(KekuleEngine::from_official_rtf_and_prm(
+            cached.label,
+            &rtf,
+            &prm,
+        ))
+    })
+    .await;
+
+    match fetched {
+        Ok(Ok(new_engine)) => {
+            let stats = new_engine.forcefield.stats();
+            *state.engine.write().unwrap() = new_engine;
+            Json(stats).into_response()
+        }
+        Ok(Err(e)) => (
+            StatusCode::BAD_GATEWAY,
+            Json(ErrorBody {
+                error: e.to_string(),
+            }),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorBody {
+                error: e.to_string(),
+            }),
+        )
+            .into_response(),
+    }
+}
+
+async fn run_benchmark_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let eng = state.engine.read().unwrap();
+    Json(benchmark_against_loaded_rtf(&eng))
+}
+
+async fn parameterize_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ParameterizeRequest>,
+) -> Response {
+    let eng = state.engine.read().unwrap();
+    match eng.parameterize(&req.content, req.filename.as_deref()) {
+        Ok(res) => Json(res).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(ErrorBody {
+                error: err.to_string(),
+            }),
+        )
+            .into_response(),
+    }
+}

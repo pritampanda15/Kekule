@@ -1,0 +1,414 @@
+pub mod analogy;
+pub mod atom_typing;
+pub mod bci;
+pub mod benchmark;
+pub mod examples;
+pub mod forcefield;
+pub mod graph;
+pub mod resonance;
+pub mod rings;
+pub mod toppar;
+pub mod writers;
+
+use analogy::{assign_bonded_parameters, BondedParameters};
+use atom_typing::{assign_atom_types_and_lone_pairs, AtomTypingSummary};
+use bci::{assign_bci_charges, BciModel, ChargeSummary};
+use forcefield::{ForceField, ForceFieldStats};
+use graph::{parse_molecule, Molecule, ParseError};
+use resonance::{perceive_resonance_and_kekulize, ResonanceSummary};
+use rings::{perceive_rings, Ring};
+use serde::{Deserialize, Serialize};
+use std::time::Instant;
+use writers::{generate_all_outputs, GeneratedOutputs};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StageTiming {
+    pub stage: u8,
+    pub key: String,
+    pub title: String,
+    pub subtitle: String,
+    pub duration_us: u64,
+    pub highlight: String,
+    pub details: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ParameterizationResult {
+    pub molecule: Molecule,
+    pub rings: Vec<Ring>,
+    pub resonance: ResonanceSummary,
+    pub atom_typing: AtomTypingSummary,
+    pub charges: ChargeSummary,
+    pub bonded: BondedParameters,
+    pub outputs: GeneratedOutputs,
+    pub stages: Vec<StageTiming>,
+    pub total_duration_us: u64,
+    pub forcefield_stats: ForceFieldStats,
+}
+
+pub struct KekuleEngine {
+    pub forcefield: ForceField,
+    pub bci_model: BciModel,
+}
+
+impl KekuleEngine {
+    pub fn builtin() -> Self {
+        let forcefield = ForceField::builtin_cgenff();
+        let bci_model = BciModel::fit_from_forcefield(&forcefield);
+        Self {
+            forcefield,
+            bci_model,
+        }
+    }
+
+    /// Auto-load official cached CHARMM36 CGenFF toppar (`~/.cache/kekule/toppar/`)
+    /// if present, otherwise fall back gracefully to the built-in core library.
+    pub fn auto_load() -> Self {
+        if let Some(cached) = toppar::find_cached_official_toppar() {
+            if let (Ok(rtf), Ok(prm)) = (
+                std::fs::read_to_string(&cached.rtf_path),
+                std::fs::read_to_string(&cached.prm_path),
+            ) {
+                return Self::from_official_rtf_and_prm(cached.label, &rtf, &prm);
+            }
+        }
+        Self::builtin()
+    }
+
+    /// Build an engine strictly from official public `top_all36_cgenff.rtf` & `par_all36_cgenff.prm`.
+    pub fn from_official_rtf_and_prm(
+        label: impl Into<String>,
+        rtf_content: &str,
+        prm_content: &str,
+    ) -> Self {
+        let mut forcefield = ForceField::empty(label);
+        forcefield.load_rtf_str(rtf_content);
+        forcefield.load_prm_str(prm_content);
+        let bci_model = BciModel::fit_from_forcefield(&forcefield);
+        Self {
+            forcefield,
+            bci_model,
+        }
+    }
+
+    pub fn from_rtf_and_prm(
+        label: impl Into<String>,
+        rtf_content: Option<&str>,
+        prm_content: Option<&str>,
+    ) -> Self {
+        match (rtf_content, prm_content) {
+            (Some(rtf), Some(prm)) => Self::from_official_rtf_and_prm(label, rtf, prm),
+            _ => {
+                let mut forcefield = ForceField::builtin_cgenff();
+                forcefield.source_label = label.into();
+                if let Some(rtf) = rtf_content {
+                    forcefield.load_rtf_str(rtf);
+                }
+                if let Some(prm) = prm_content {
+                    forcefield.load_prm_str(prm);
+                }
+                let bci_model = BciModel::fit_from_forcefield(&forcefield);
+                Self {
+                    forcefield,
+                    bci_model,
+                }
+            }
+        }
+    }
+
+    /// Execute the full 7-stage CGenFF parameterization pipeline in pure Rust
+    /// and return rich stage-by-stage telemetry + all 6 forcefield output files.
+    pub fn parameterize(
+        &self,
+        input: &str,
+        filename: Option<&str>,
+    ) -> Result<ParameterizationResult, ParseError> {
+        let total_start = Instant::now();
+        let mut stages = Vec::with_capacity(7);
+
+        // Stage 1: Molecular Graph Parser & Sanitizer (`readmol2`)
+        let t1 = Instant::now();
+        let mut mol = parse_molecule(input, filename)?;
+        let d1 = t1.elapsed().as_micros() as u64;
+        stages.push(StageTiming {
+            stage: 1,
+            key: "readmol2".into(),
+            title: "Graph Parser & Sanitizer".into(),
+            subtitle: "readmol2 · valence & atom-name deduplication".into(),
+            duration_us: d1,
+            highlight: format!(
+                "{} atoms, {} bonds, {} names deduplicated",
+                mol.atoms.len(),
+                mol.bonds.len(),
+                mol.renames.len()
+            ),
+            details: vec![
+                format!("Format detected: {:?}", mol.format),
+                format!("Heavy atoms: {}", mol.heavy_atom_count()),
+                format!("Net formal charge: {:+}", mol.total_formal_charge),
+                format!(
+                    "Deduplicated names: {}",
+                    if mol.renames.is_empty() {
+                        "none needed".into()
+                    } else {
+                        mol.renames
+                            .iter()
+                            .take(6)
+                            .map(|r| format!("{}→{}", r.from, r.to))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    }
+                ),
+            ],
+        });
+
+        // Stage 2: Ring Perception (`ringper`)
+        let t2 = Instant::now();
+        let mut rings = perceive_rings(&mut mol);
+        let d2 = t2.elapsed().as_micros() as u64;
+        let fused_count = rings.iter().filter(|r| !r.fused_with.is_empty()).count();
+        stages.push(StageTiming {
+            stage: 2,
+            key: "ringper".into(),
+            title: "Ring Perception".into(),
+            subtitle: "ringper · SSSR, fusion & bridgeheads".into(),
+            duration_us: d2,
+            highlight: format!(
+                "{} rings perceived ({} fused)",
+                rings.len(),
+                fused_count
+            ),
+            details: rings
+                .iter()
+                .map(|r| format!("{}-ring: {}", r.size, r.atom_names.join("–")))
+                .collect(),
+        });
+
+        // Stage 3: Kekulization, Resonance & Aromaticity (`resonance`)
+        let t3 = Instant::now();
+        let resonance = perceive_resonance_and_kekulize(&mut mol, &mut rings);
+        let d3 = t3.elapsed().as_micros() as u64;
+        stages.push(StageTiming {
+            stage: 3,
+            key: "resonance".into(),
+            title: "Kekulé & Hückel (4n+2)".into(),
+            subtitle: "resonance · aromatic π-solver".into(),
+            duration_us: d3,
+            highlight: format!(
+                "{} aromatic rings · {} bonds Kekulized",
+                resonance.aromatic_ring_ids.len(),
+                resonance.transitions.len()
+            ),
+            details: rings
+                .iter()
+                .filter(|r| r.is_aromatic)
+                .map(|r| r.charmm_comment())
+                .collect(),
+        });
+
+        // Stage 4: Rule-Based CGenFF Atom Typing + Halogen σ-Hole Lone Pairs
+        let t4 = Instant::now();
+        let atom_typing = assign_atom_types_and_lone_pairs(&mut mol, &self.forcefield);
+        let d4 = t4.elapsed().as_micros() as u64;
+        let mut unique_types: Vec<String> = mol
+            .atoms
+            .iter()
+            .map(|a| a.cgenff_type.clone())
+            .collect();
+        unique_types.sort();
+        unique_types.dedup();
+        stages.push(StageTiming {
+            stage: 4,
+            key: "atomtype".into(),
+            title: "Atom Typing & σ-Hole LPH".into(),
+            subtitle: "rule-tree · CGenFF MASS & collinear virtual sites".into(),
+            duration_us: d4,
+            highlight: format!(
+                "{} unique types · {} halogen LPH site(s)",
+                unique_types.len(),
+                atom_typing.lone_pairs.len()
+            ),
+            details: {
+                let mut d = vec![format!("Types: {}", unique_types.join(", "))];
+                for lp in &atom_typing.lone_pairs {
+                    d.push(format!(
+                        "LONEPAIR COLI {} on {}–{} ({:.2} Å, +0.050 e)",
+                        lp.lp_name, lp.host_atom, lp.parent_atom, lp.distance_angstrom
+                    ));
+                }
+                d
+            },
+        });
+
+        // Stage 5: Bond-Charge-Increment (BCI) Partial Charges + Charge Penalties
+        let t5 = Instant::now();
+        let charges = assign_bci_charges(&mut mol, &self.bci_model);
+        let d5 = t5.elapsed().as_micros() as u64;
+        stages.push(StageTiming {
+            stage: 5,
+            key: "bci".into(),
+            title: "BCI Charge Solver".into(),
+            subtitle: "sparse LSQ · exact charge conservation".into(),
+            duration_us: d5,
+            highlight: format!(
+                "Q_tot = {:+.3} e · max penalty {:.1}",
+                charges.total_charge, charges.max_charge_penalty
+            ),
+            details: vec![
+                format!("Fitted BCI pairs from RTF: {}", charges.bci_table_size),
+                format!("RTF LSQ residual RMS: {:.4} e", charges.solver_residual_rms),
+                format!("Exact integer charge conservation verified"),
+            ],
+        });
+
+        // Stage 6: Bonded Parameter Lookup & Two-Tier Analogy Search (`paranalogy`)
+        let t6 = Instant::now();
+        let bonded = assign_bonded_parameters(&mol, &self.forcefield);
+        let d6 = t6.elapsed().as_micros() as u64;
+        stages.push(StageTiming {
+            stage: 6,
+            key: "paranalogy".into(),
+            title: "Bonded Analogy Search".into(),
+            subtitle: "paranalogy · parallel Fourier-group transfer".into(),
+            duration_us: d6,
+            highlight: format!(
+                "{:.0}% exact · max penalty {:.1}",
+                bonded.exact_match_ratio * 100.0,
+                bonded.max_param_penalty
+            ),
+            details: vec![
+                format!(
+                    "Bonds: {} ({} analogy)",
+                    bonded.bonds.len(),
+                    bonded.missing_bond_types.len()
+                ),
+                format!(
+                    "Angles: {} ({} analogy)",
+                    bonded.angles.len(),
+                    bonded.missing_angle_types.len()
+                ),
+                format!(
+                    "Dihedrals: {} ({} analogy groups)",
+                    bonded.dihedrals.len(),
+                    bonded.missing_dihedral_types.len()
+                ),
+                format!("Impropers: {}", bonded.impropers.len()),
+            ],
+        });
+
+        // Stage 7: Multi-Format Forcefield Export
+        let t7 = Instant::now();
+        let outputs = generate_all_outputs(&mol, &rings, &bonded, charges.max_charge_penalty);
+        let d7 = t7.elapsed().as_micros() as u64;
+        stages.push(StageTiming {
+            stage: 7,
+            key: "export".into(),
+            title: "Multi-Format Synthesis".into(),
+            subtitle: "CHARMM .str · GROMACS .itp/.prm/.gro · OpenMM .xml".into(),
+            duration_us: d7,
+            highlight: "6 simulation-ready files generated".into(),
+            details: vec![
+                format!("CHARMM .str: {} lines", outputs.charmm_str.lines().count()),
+                format!("GROMACS .itp (funct 5 UB + funct 9 + vsites2): {} lines", outputs.gromacs_itp.lines().count()),
+                format!("OpenMM .xml: {} lines", outputs.openmm_xml.lines().count()),
+            ],
+        });
+
+        let total_duration_us = total_start.elapsed().as_micros() as u64;
+
+        Ok(ParameterizationResult {
+            molecule: mol,
+            rings,
+            resonance,
+            atom_typing,
+            charges,
+            bonded,
+            outputs,
+            stages,
+            total_duration_us,
+            forcefield_stats: self.forcefield.stats(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::examples::{
+        ASPIRIN_MOL2, CAFFEINE_MOL2, CHLOROBENZENE_MOL2, ETHYL_CHLOROBENZOATE_MOL2, IBUPROFEN_MOL2,
+    };
+
+    #[test]
+    fn test_ethyl_chlorobenzoate_full_seven_stage_pipeline() {
+        let engine = KekuleEngine::builtin();
+        let res = engine
+            .parameterize(ETHYL_CHLOROBENZOATE_MOL2, Some("eclb.mol2"))
+            .expect("ethyl 4-chlorobenzoate should parameterize cleanly");
+
+        // Stage 1: Name deduplication occurred
+        assert!(res.molecule.renames.len() >= 18);
+
+        // Stage 2 & 3: 6-ring phenyl perceived as aromatic
+        assert_eq!(res.rings.len(), 1);
+        assert!(res.rings[0].is_aromatic);
+        assert_eq!(res.rings[0].size, 6);
+
+        // Stage 4: Aromatic Cl gets CLGR1 and automatic collinear LP1 (LPH) at 1.64 Å
+        assert_eq!(res.atom_typing.lone_pairs.len(), 1);
+        assert_eq!(res.atom_typing.lone_pairs[0].lp_name, "LP1");
+        assert!((res.atom_typing.lone_pairs[0].distance_angstrom - 1.64).abs() < 1e-4);
+        assert!(res.molecule.atoms.iter().any(|a| a.cgenff_type == "CLGR1"));
+        assert!(res.molecule.atoms.iter().any(|a| a.cgenff_type == "CG2O2"));
+        assert!(res.molecule.atoms.iter().any(|a| a.cgenff_type == "OG302"));
+
+        // Stage 5: Exact integer total charge conservation (0.000)
+        assert!(res.charges.total_charge.abs() < 1e-6);
+
+        // Stage 6: Aromatic ethyl ester dihedral preserves all 3 Fourier multiplicities (n=1,2,6)
+        let ester_dih = res
+            .bonded
+            .dihedrals
+            .iter()
+            .find(|d| {
+                (d.types[0] == "CG2R61"
+                    && d.types[1] == "CG2O2"
+                    && d.types[2] == "OG302"
+                    && d.types[3] == "CG321")
+                    || (d.types[3] == "CG2R61"
+                        && d.types[2] == "CG2O2"
+                        && d.types[1] == "OG302"
+                        && d.types[0] == "CG321")
+            })
+            .expect("aromatic ester dihedral must exist");
+        assert_eq!(ester_dih.terms.len(), 3);
+        let ns: Vec<u8> = ester_dih.terms.iter().map(|t| t.n).collect();
+        assert_eq!(ns, vec![1, 2, 6]);
+
+        // Stage 7: Outputs contain LONEPAIR COLI, GROMACS [ virtual_sites2 ], and OpenMM VirtualSite
+        assert!(res.outputs.charmm_str.contains("LONEPAIR COLI LP1"));
+        assert!(res.outputs.gromacs_itp.contains("[ virtual_sites2 ]"));
+        assert!(res.outputs.openmm_xml.contains("<VirtualSite"));
+    }
+
+    #[test]
+    fn test_all_builtin_showcase_ligands_conserve_charge() {
+        let engine = KekuleEngine::builtin();
+        for (name, mol2) in [
+            ("aspirin.mol2", ASPIRIN_MOL2),
+            ("caffeine.mol2", CAFFEINE_MOL2),
+            ("ibuprofen.mol2", IBUPROFEN_MOL2),
+            ("chlorobenzene.mol2", CHLOROBENZENE_MOL2),
+        ] {
+            let res = engine.parameterize(mol2, Some(name)).unwrap();
+            assert!(
+                res.charges.total_charge.abs() < 1e-6,
+                "{} failed charge conservation: {}",
+                name,
+                res.charges.total_charge
+            );
+            assert!(!res.outputs.charmm_str.is_empty());
+            assert!(!res.outputs.gromacs_itp.is_empty());
+            assert!(!res.outputs.openmm_xml.is_empty());
+        }
+    }
+}

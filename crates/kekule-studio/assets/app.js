@@ -1,0 +1,1516 @@
+/* Kekulé Studio · Apple-Design 7-Stage Motion Graphics Engine (3D + 2D Skeletal Diagram)
+ * Connected live to the pure-Rust kekule-core parameterization backend.
+ */
+
+const STAGE_DURATION_MS = 1450; // per stage at 1.0x speed
+const ELEMENT_COLORS_DARK = {
+  C: '#8e97a8',
+  H: '#e5e7eb',
+  N: '#3b82f6',
+  O: '#ff453a',
+  S: '#ffd60a',
+  P: '#ff9f0a',
+  F: '#30d158',
+  Cl: '#34d399',
+  Br: '#f59e0b',
+  I: '#bf5af2',
+  LP: '#64d2ff',
+};
+
+const ELEMENT_COLORS_LIGHT = {
+  C: '#334155',
+  H: '#64748b',
+  N: '#1d4ed8',
+  O: '#dc2626',
+  S: '#b45309',
+  P: '#c2410c',
+  F: '#15803d',
+  Cl: '#059669',
+  Br: '#b45309',
+  I: '#7c3aed',
+  LP: '#6d28d9',
+};
+
+const state = {
+  examples: [],
+  activeExampleId: null,
+  lastInput: { content: '', filename: 'ligand.mol2' },
+  result: null,
+
+  // Motion graphics choreography state
+  speed: 1.0,
+  playing: false,
+  currentStage: 1, // 1..7
+  stageProgress: 0, // 0..1 within current stage
+  stageStartTime: 0,
+  elapsedGlobal: 0,
+  completedUpTo: 0,
+
+  // View mode ('3d' | '2d') & camera state
+  viewMode: '3d',
+  rotY: 0.25,
+  rotX: 0.18,
+  panX: 0,
+  panY: 0,
+  zoom: 1.0,
+  turntable: true,
+  showLabels: true,
+  dragging: false,
+  dragLast: { x: 0, y: 0 },
+  hoveredAtomIdx: -1,
+  projectedAtoms: [],
+
+  // Inspector UI state
+  activeBondedSubtab: 'dihedrals',
+  activeExportFmt: 'charmm_str',
+  activeExportExt: 'str',
+  highlightedDihedral: null,
+};
+
+// DOM References
+const canvas = document.getElementById('mol-canvas');
+const ctx = canvas.getContext('2d');
+const fourierCanvas = document.getElementById('fourier-canvas');
+const fctx = fourierCanvas.getContext('2d');
+const tooltipEl = document.getElementById('atom-tooltip');
+
+// Initialize
+window.addEventListener('DOMContentLoaded', async () => {
+  bindUI();
+  resizeCanvas();
+  window.addEventListener('resize', resizeCanvas);
+  await Promise.all([loadForceFieldStats(), loadExamples()]);
+  requestAnimationFrame(renderLoop);
+});
+
+function resizeCanvas() {
+  const rect = canvas.parentElement.getBoundingClientRect();
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.max(1, Math.floor(rect.width * dpr));
+  canvas.height = Math.max(1, Math.floor(rect.height * dpr));
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+async function loadForceFieldStats() {
+  try {
+    const res = await fetch('/api/forcefield');
+    const stats = await res.json();
+    document.getElementById('ff-stats-text').textContent =
+      `${stats.resi_count} RESI · ${stats.dihedral_group_count} Dihedrals`;
+    document.getElementById('ff-stats-pill').title =
+      `${stats.source_label}: ${stats.mass_count} MASS, ${stats.resi_count} RESI, ${stats.bond_count} bonds, ${stats.angle_count} angles, ${stats.dihedral_term_count} dihedral terms`;
+  } catch (e) {
+    console.error(e);
+  }
+}
+
+async function loadExamples() {
+  const res = await fetch('/api/examples');
+  state.examples = await res.json();
+  const list = document.getElementById('ligand-list');
+  list.innerHTML = '';
+
+  for (const ex of state.examples) {
+    const btn = document.createElement('button');
+    btn.className = 'ligand-item';
+    btn.dataset.id = ex.id;
+    btn.innerHTML = `
+      <div class="lig-top">
+        <span class="lig-name">${escapeHtml(ex.name)}</span>
+        <span class="lig-formula mono">${escapeHtml(ex.formula)}</span>
+      </div>
+      <div class="lig-sub">${escapeHtml(ex.subtitle)}</div>
+    `;
+    btn.addEventListener('click', () => selectExample(ex));
+    list.appendChild(btn);
+  }
+
+  if (state.examples.length > 0) {
+    selectExample(state.examples[0]);
+  }
+}
+
+function selectExample(ex) {
+  state.activeExampleId = ex.id;
+  document.querySelectorAll('.ligand-item').forEach((el) => {
+    el.classList.toggle('active', el.dataset.id === ex.id);
+  });
+  runParameterization(ex.content, `${ex.id}.${ex.format}`);
+}
+
+async function runParameterization(content, filename) {
+  state.lastInput = { content, filename };
+  try {
+    const res = await fetch('/api/parameterize', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content, filename }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      alert(data.error || 'Failed to parameterize ligand');
+      return;
+    }
+    state.result = data;
+    state.highlightedDihedral = pickFeaturedDihedral(data);
+    state.panX = 0;
+    state.panY = 0;
+    updateSidebarMetrics(data);
+    buildTimelineRibbon(data);
+    renderAtomsTable(data);
+    renderBondedList(data);
+    renderExportCode(data);
+    startChoreography();
+  } catch (err) {
+    console.error(err);
+  }
+}
+
+function pickFeaturedDihedral(res) {
+  const multiAnalog = res.bonded.dihedrals.find((d) => !d.exact && d.terms.length >= 2);
+  if (multiAnalog) return multiAnalog;
+  const anyMulti = res.bonded.dihedrals.find((d) => d.terms.length >= 2);
+  if (anyMulti) return anyMulti;
+  return res.bonded.dihedrals[0] || null;
+}
+
+function startChoreography() {
+  if (!state.result) return;
+  if (state.speed === 0) {
+    state.playing = false;
+    state.currentStage = 7;
+    state.stageProgress = 1;
+    state.completedUpTo = 7;
+    syncStageHUD();
+    return;
+  }
+  state.playing = true;
+  state.currentStage = 1;
+  state.stageProgress = 0;
+  state.completedUpTo = 0;
+  state.stageStartTime = performance.now();
+  syncStageHUD();
+}
+
+function jumpToStage(stageNum) {
+  state.playing = false;
+  state.currentStage = stageNum;
+  state.stageProgress = 1;
+  state.completedUpTo = Math.max(state.completedUpTo, stageNum);
+  syncStageHUD();
+}
+
+function syncStageHUD() {
+  const res = state.result;
+  if (!res) return;
+  const st = res.stages[state.currentStage - 1];
+  if (!st) return;
+
+  document.getElementById('hud-stage-num').textContent = `STAGE ${st.stage} / 7`;
+  document.getElementById('hud-stage-title').textContent = st.title;
+  document.getElementById('hud-stage-highlight').textContent = st.highlight;
+  document.getElementById('hud-stage-details').textContent = st.details.slice(0, 3).join('  ·  ');
+
+  document.querySelectorAll('.stage-card').forEach((card) => {
+    const n = Number(card.dataset.stage);
+    card.classList.toggle('active', n === state.currentStage);
+    card.classList.toggle('done', n < state.currentStage || (n === 7 && state.stageProgress >= 0.99));
+  });
+
+  const overall = ((state.currentStage - 1) + state.stageProgress) / 7;
+  document.getElementById('stage-progress-fill').style.width = `${(overall * 100).toFixed(1)}%`;
+
+  // Show Fourier torsion HUD in Stages 6 & 7
+  const fhud = document.getElementById('fourier-hud');
+  if (state.currentStage >= 6 && state.highlightedDihedral) {
+    fhud.classList.add('visible');
+    const nTerms = state.highlightedDihedral.terms.length;
+    fhud.querySelector('.fourier-tag').textContent =
+      nTerms > 1 ? `MULTI-TERM FOURIER (${nTerms}×)` : 'TORSION POTENTIAL (1×)';
+    document.getElementById('fourier-types').textContent =
+      state.highlightedDihedral.types.join('–');
+  } else {
+    fhud.classList.remove('visible');
+  }
+}
+
+function buildTimelineRibbon(res) {
+  const ribbon = document.getElementById('timeline-ribbon');
+  ribbon.innerHTML = '';
+  for (const st of res.stages) {
+    const card = document.createElement('button');
+    card.className = 'stage-card';
+    card.dataset.stage = st.stage;
+    card.innerHTML = `
+      <div class="sc-top">
+        <span class="sc-num">${st.stage}</span>
+        <span class="sc-time">${st.duration_us}µs</span>
+      </div>
+      <div class="sc-name">${escapeHtml(st.title)}</div>
+      <div class="sc-key">${escapeHtml(st.key)}</div>
+    `;
+    card.addEventListener('click', () => jumpToStage(st.stage));
+    ribbon.appendChild(card);
+  }
+}
+
+function updateSidebarMetrics(res) {
+  document.getElementById('metric-rust-time').textContent =
+    `${(res.total_duration_us / 1000).toFixed(2)} ms`;
+  document.getElementById('metric-qtot').textContent =
+    `${res.charges.total_charge >= 0 ? '+' : ''}${res.charges.total_charge.toFixed(3)} e`;
+  const maxPen = Math.max(res.charges.max_charge_penalty, res.bonded.max_param_penalty);
+  const penEl = document.getElementById('metric-max-pen');
+  penEl.textContent = maxPen.toFixed(1);
+  penEl.style.color = maxPen < 10 ? 'var(--green)' : maxPen < 50 ? 'var(--amber)' : 'var(--red)';
+}
+
+function renderAtomsTable(res) {
+  const chips = document.getElementById('atom-summary-chips');
+  chips.innerHTML = `
+    <span class="chip"><strong>${res.molecule.atoms.length}</strong> sites</span>
+    <span class="chip"><strong>${res.rings.length}</strong> rings</span>
+    <span class="chip"><strong>${res.atom_typing.lone_pairs.length}</strong> LPH σ-holes</span>
+    <span class="chip">BCI RMS <strong>${res.charges.solver_residual_rms.toFixed(3)}e</strong></span>
+  `;
+
+  const tbody = document.getElementById('atoms-tbody');
+  tbody.innerHTML = '';
+  for (const a of res.molecule.atoms) {
+    const tr = document.createElement('tr');
+    const penClass = a.charge_penalty < 10 ? 'pen-low' : a.charge_penalty < 50 ? 'pen-mid' : 'pen-high';
+    const qColor = a.partial_charge > 0.05 ? 'var(--blue)' : a.partial_charge < -0.05 ? 'var(--red)' : 'var(--text)';
+    tr.innerHTML = `
+      <td class="mono"><strong>${escapeHtml(a.name)}</strong></td>
+      <td><span class="type-badge ${a.is_lone_pair ? 'lph' : ''}">${escapeHtml(a.cgenff_type)}</span></td>
+      <td class="num mono" style="color:${qColor}">${a.partial_charge >= 0 ? '+' : ''}${a.partial_charge.toFixed(3)}</td>
+      <td class="num"><span class="pen-pill ${penClass}">${a.charge_penalty.toFixed(1)}</span></td>
+    `;
+    tr.addEventListener('mouseenter', () => { state.hoveredAtomIdx = a.index; });
+    tr.addEventListener('mouseleave', () => { state.hoveredAtomIdx = -1; });
+    tbody.appendChild(tr);
+  }
+}
+
+function renderBondedList(res) {
+  const container = document.getElementById('bonded-list');
+  container.innerHTML = '';
+  const mode = state.activeBondedSubtab;
+
+  if (mode === 'dihedrals') {
+    const sorted = [...res.bonded.dihedrals].sort((a, b) => b.penalty - a.penalty);
+    for (const d of sorted) {
+      const card = document.createElement('div');
+      card.className = 'bonded-card';
+      const pClass = d.penalty < 10 ? 'pen-low' : d.penalty < 50 ? 'pen-mid' : 'pen-high';
+      const termsStr = d.terms.map((t) => `n=${t.n}: k=${t.kchi.toFixed(2)}, δ=${t.delta.toFixed(0)}°`).join('  |  ');
+      card.innerHTML = `
+        <div class="bc-top">
+          <span class="bc-types">${d.types.join(' – ')}</span>
+          <span class="pen-pill ${pClass}">${d.exact ? 'EXACT' : `PEN ${d.penalty.toFixed(1)}`}</span>
+        </div>
+        <div class="bc-atoms">${d.atom_names.join('–')} · ${d.terms.length} Fourier term(s)</div>
+        <div class="bc-vals">${termsStr}</div>
+        ${d.source_types ? `<div class="bc-analog">Analog ← ${d.source_types.join('–')}</div>` : ''}
+      `;
+      card.addEventListener('click', () => {
+        state.highlightedDihedral = d;
+        syncStageHUD();
+        document.getElementById('fourier-hud').classList.add('visible');
+      });
+      container.appendChild(card);
+    }
+  } else if (mode === 'angles') {
+    const sorted = [...res.bonded.angles].sort((a, b) => b.penalty - a.penalty);
+    for (const a of sorted) {
+      const card = document.createElement('div');
+      card.className = 'bonded-card';
+      const pClass = a.penalty < 10 ? 'pen-low' : a.penalty < 50 ? 'pen-mid' : 'pen-high';
+      card.innerHTML = `
+        <div class="bc-top">
+          <span class="bc-types">${a.types.join(' – ')}</span>
+          <span class="pen-pill ${pClass}">${a.exact ? 'EXACT' : `PEN ${a.penalty.toFixed(1)}`}</span>
+        </div>
+        <div class="bc-atoms">${a.atom_names.join('–')}</div>
+        <div class="bc-vals">θ₀=${a.theta0.toFixed(1)}° · kθ=${a.ktheta.toFixed(1)}${a.kub > 0 ? ` · UB(${a.kub.toFixed(1)}, ${a.s0.toFixed(3)}Å)` : ''}</div>
+        ${a.source_types ? `<div class="bc-analog">Analog ← ${a.source_types.join('–')}</div>` : ''}
+      `;
+      container.appendChild(card);
+    }
+  } else if (mode === 'bonds') {
+    const sorted = [...res.bonded.bonds].sort((a, b) => b.penalty - a.penalty);
+    for (const b of sorted) {
+      const card = document.createElement('div');
+      card.className = 'bonded-card';
+      const pClass = b.penalty < 10 ? 'pen-low' : b.penalty < 50 ? 'pen-mid' : 'pen-high';
+      card.innerHTML = `
+        <div class="bc-top">
+          <span class="bc-types">${b.types.join(' – ')}</span>
+          <span class="pen-pill ${pClass}">${b.exact ? 'EXACT' : `PEN ${b.penalty.toFixed(1)}`}</span>
+        </div>
+        <div class="bc-atoms">${b.atom_names.join('–')}</div>
+        <div class="bc-vals">b₀=${b.b0.toFixed(4)} Å · kb=${b.kb.toFixed(1)} kcal/mol/Å²</div>
+        ${b.source_types ? `<div class="bc-analog">Analog ← ${b.source_types.join('–')}</div>` : ''}
+      `;
+      container.appendChild(card);
+    }
+  } else {
+    for (const im of res.bonded.impropers) {
+      const card = document.createElement('div');
+      card.className = 'bonded-card';
+      const pClass = im.penalty < 10 ? 'pen-low' : im.penalty < 50 ? 'pen-mid' : 'pen-high';
+      card.innerHTML = `
+        <div class="bc-top">
+          <span class="bc-types">${im.types.join(' – ')}</span>
+          <span class="pen-pill ${pClass}">${im.exact ? 'EXACT' : `PEN ${im.penalty.toFixed(1)}`}</span>
+        </div>
+        <div class="bc-atoms">Planar sp² center: ${im.atom_names.join(' ')}</div>
+        <div class="bc-vals">kψ=${im.kpsi.toFixed(1)} · ψ₀=${im.psi0.toFixed(1)}°</div>
+      `;
+      container.appendChild(card);
+    }
+  }
+}
+
+function renderExportCode(res) {
+  if (!res) return;
+  const text = res.outputs[state.activeExportFmt] || '';
+  document.getElementById('code-viewer').textContent = text;
+  const lines = text.split('\n').length;
+  document.getElementById('export-meta').textContent =
+    `${res.molecule.name}.${state.activeExportExt} · ${lines} lines`;
+}
+
+// =========================================================================
+// 60FPS MOTION GRAPHICS RENDER LOOP (3D ORBIT & 2D SKELETAL DIAGRAM)
+// =========================================================================
+function renderLoop(now) {
+  state.elapsedGlobal = now * 0.001;
+
+  if (state.playing && state.result) {
+    const dur = STAGE_DURATION_MS / Math.max(0.25, state.speed);
+    const dt = now - state.stageStartTime;
+    state.stageProgress = Math.min(1, dt / dur);
+    if (dt >= dur) {
+      if (state.currentStage < 7) {
+        state.completedUpTo = Math.max(state.completedUpTo, state.currentStage);
+        state.currentStage += 1;
+        state.stageProgress = 0;
+        state.stageStartTime = now;
+      } else {
+        state.playing = false;
+        state.stageProgress = 1;
+        state.completedUpTo = 7;
+      }
+    }
+    syncStageHUD();
+  }
+
+  if (state.viewMode === '3d' && state.turntable && !state.dragging) {
+    state.rotY += 0.0042;
+  }
+
+  drawScene();
+  if (state.currentStage >= 6 && state.highlightedDihedral) {
+    drawFourierOscilloscope(state.highlightedDihedral, state.elapsedGlobal);
+  }
+
+  requestAnimationFrame(renderLoop);
+}
+
+function springOut(t) {
+  if (t <= 0) return 0;
+  if (t >= 1) return 1;
+  return 1 - Math.pow(2, -10 * t) * Math.cos((t * 10 - 0.75) * ((2 * Math.PI) / 3));
+}
+
+function easeOutCubic(t) {
+  return 1 - Math.pow(1 - Math.max(0, Math.min(1, t)), 3);
+}
+
+function getThemePalette(isLight) {
+  if (isLight) {
+    return {
+      isLight: true,
+      elemColors: ELEMENT_COLORS_LIGHT,
+      gridDot: 'rgba(15, 23, 42, 0.09)',
+      bondDefault: 'rgba(30, 41, 59, 0.78)',
+      bondStage1: 'rgba(0, 113, 227, 0.85)',
+      bondArom: 'rgba(180, 83, 9, 0.90)',
+      bondExact: 'rgba(21, 128, 61, 0.85)',
+      bondAnalog: 'rgba(217, 119, 6, 0.92)',
+      ringFillArom: (a) => `rgba(217, 119, 6, ${(0.12 * a).toFixed(3)})`,
+      ringFillAliph: (a) => `rgba(3, 105, 161, ${(0.11 * a).toFixed(3)})`,
+      ringDashArom: (a) => `rgba(180, 83, 9, ${(0.78 * a).toFixed(3)})`,
+      ringDashRest: 'rgba(180, 83, 9, 0.62)',
+      ringLabelArom: '#92400e',
+      ringLabelAliph: '#0369a1',
+      sonarStroke: (a) => `rgba(0, 113, 227, ${(0.75 * a).toFixed(3)})`,
+      piPhoton: '#d97706',
+      torsionGlow: (a) => `rgba(217, 119, 6, ${(0.45 * a).toFixed(3)})`,
+      bciParticleExact: '#0071e3',
+      bciParticleAnalog: '#d97706',
+      tagBg: 'rgba(255, 255, 255, 0.94)',
+      tagText: '#111827',
+      tagShadow: 'rgba(15, 23, 42, 0.14)',
+      haloClear: 'rgba(248, 250, 253, 0.94)',
+      canvasAccentBlue: '#0071e3',
+      canvasAccentRed: '#dc2626',
+      canvasAccentPurple: '#7c3aed',
+      lphBeamStart: 'rgba(5, 150, 105, 0.92)',
+      lphBeamEnd: 'rgba(124, 58, 237, 0.95)',
+    };
+  }
+  return {
+    isLight: false,
+    elemColors: ELEMENT_COLORS_DARK,
+    gridDot: 'rgba(255, 255, 255, 0.06)',
+    bondDefault: 'rgba(215, 226, 248, 0.50)',
+    bondStage1: 'rgba(100, 210, 255, 0.78)',
+    bondArom: 'rgba(255, 196, 61, 0.85)',
+    bondExact: 'rgba(48, 209, 88, 0.80)',
+    bondAnalog: 'rgba(255, 159, 10, 0.90)',
+    ringFillArom: (a) => `rgba(255, 159, 10, ${(0.14 * a).toFixed(3)})`,
+    ringFillAliph: (a) => `rgba(100, 210, 255, ${(0.13 * a).toFixed(3)})`,
+    ringDashArom: (a) => `rgba(255, 196, 61, ${(0.88 * a).toFixed(3)})`,
+    ringDashRest: 'rgba(255, 196, 61, 0.48)',
+    ringLabelArom: 'rgba(255, 214, 102, 0.95)',
+    ringLabelAliph: 'rgba(100, 210, 255, 0.90)',
+    sonarStroke: (a) => `rgba(100, 210, 255, ${(0.75 * a).toFixed(3)})`,
+    piPhoton: '#ffd60a',
+    torsionGlow: (a) => `rgba(255, 159, 10, ${(0.72 * a).toFixed(3)})`,
+    bciParticleExact: '#64d2ff',
+    bciParticleAnalog: '#ff9f0a',
+    tagBg: 'rgba(14, 16, 22, 0.84)',
+    tagText: '#f5f5f7',
+    tagShadow: 'rgba(0, 0, 0, 0.35)',
+    haloClear: 'rgba(15, 17, 24, 0.92)',
+    canvasAccentBlue: '#0a84ff',
+    canvasAccentRed: '#ff453a',
+    canvasAccentPurple: '#bf5af2',
+    lphBeamStart: 'rgba(52, 211, 153, 0.92)',
+    lphBeamEnd: 'rgba(191, 90, 242, 0.96)',
+  };
+}
+
+function drawScene() {
+  const rect = canvas.parentElement.getBoundingClientRect();
+  const w = rect.width;
+  const h = rect.height;
+  ctx.clearRect(0, 0, w, h);
+
+  const isLight = document.documentElement.dataset.theme === 'light';
+  const pal = getThemePalette(isLight);
+  drawSubtleGrid(w, h, pal);
+
+  const res = state.result;
+  if (!res) return;
+
+  const mol = res.molecule;
+  const stage = state.currentStage;
+  const prog = state.stageProgress;
+  const t = state.elapsedGlobal;
+  const is2D = state.viewMode === '2d';
+
+  const centerX = w * 0.5 + (is2D ? state.panX : 0);
+  const centerY = h * 0.5 + (is2D ? state.panY : 0);
+
+  // Project atoms (either clean PCA 2D plane or perspective 3D orbit)
+  let proj;
+  if (is2D) {
+    const scale2d = Math.min(w, h) * 0.35 * state.zoom;
+    proj = mol.atoms.map((a) => ({
+      atom: a,
+      sx: centerX + a.vis_x * scale2d,
+      sy: centerY - a.vis_y * scale2d,
+      depth: 0,
+      persp: 1,
+    }));
+  } else {
+    let cx = 0, cy = 0, cz = 0;
+    let realCount = 0;
+    for (const a of mol.atoms) {
+      if (!a.is_lone_pair) {
+        cx += a.x; cy += a.y; cz += a.z; realCount++;
+      }
+    }
+    cx /= Math.max(1, realCount);
+    cy /= Math.max(1, realCount);
+    cz /= Math.max(1, realCount);
+
+    let maxD = 1.0;
+    for (const a of mol.atoms) {
+      const d = Math.hypot(a.x - cx, a.y - cy, a.z - cz);
+      if (d > maxD) maxD = d;
+    }
+
+    const scale = (Math.min(w, h) * 0.34 / maxD) * state.zoom;
+    const cosY = Math.cos(state.rotY), sinY = Math.sin(state.rotY);
+    const cosX = Math.cos(state.rotX), sinX = Math.sin(state.rotX);
+
+    proj = mol.atoms.map((a) => {
+      const dx = a.x - cx;
+      const dy = a.y - cy;
+      const dz = a.z - cz;
+      const x1 = dx * cosY + dz * sinY;
+      const z1 = -dx * sinY + dz * cosY;
+      const y2 = dy * cosX - z1 * sinX;
+      const z2 = dy * sinX + z1 * cosX;
+      const persp = 1 / (1 - z2 * 0.032);
+      return {
+        atom: a,
+        sx: centerX + x1 * scale * persp,
+        sy: centerY - y2 * scale * persp,
+        depth: z2,
+        persp,
+      };
+    });
+  }
+  state.projectedAtoms = proj;
+
+  // Build ring-centroid lookup for inward-oriented double bonds in 2D Diagram mode
+  const bondRingCenter = new Map();
+  const ringCentroids = res.rings.map((ring) => {
+    let rcx = 0, rcy = 0;
+    for (const aIdx of ring.atoms) {
+      rcx += proj[aIdx].sx;
+      rcy += proj[aIdx].sy;
+    }
+    rcx /= Math.max(1, ring.atoms.length);
+    rcy /= Math.max(1, ring.atoms.length);
+    for (const bIdx of ring.bonds) {
+      bondRingCenter.set(bIdx, { x: rcx, y: rcy });
+    }
+    return { x: rcx, y: rcy };
+  });
+
+  // STAGE 7: Subtle synthesis completion radial aura
+  if (stage === 7) {
+    const pulse = easeOutCubic(prog);
+    const r = Math.min(w, h) * (0.28 + 0.14 * pulse);
+    const grad = ctx.createRadialGradient(centerX, centerY, 10, centerX, centerY, r);
+    const greenA = isLight ? 0.11 : 0.18;
+    const blueA = isLight ? 0.07 : 0.10;
+    grad.addColorStop(0, `rgba(48, 209, 88, ${(greenA * (1 - pulse * 0.5)).toFixed(3)})`);
+    grad.addColorStop(0.6, `rgba(10, 132, 255, ${(blueA * (1 - pulse * 0.4)).toFixed(3)})`);
+    grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(centerX, centerY, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // STAGE 2+: Ring Perception Polygons, High-Contrast Aromatic Halo & Sonar Waves
+  if (stage >= 2) {
+    const ringAlpha = stage === 2 ? easeOutCubic(prog) : 1;
+    res.rings.forEach((ring, rIdx) => {
+      if (ring.atoms.length < 3) return;
+      const { x: rcx, y: rcy } = ringCentroids[rIdx];
+
+      ctx.beginPath();
+      ring.atoms.forEach((aIdx, i) => {
+        const p = proj[aIdx];
+        if (i === 0) ctx.moveTo(p.sx, p.sy);
+        else ctx.lineTo(p.sx, p.sy);
+      });
+      ctx.closePath();
+
+      const isArom = stage >= 3 && ring.is_aromatic;
+      ctx.fillStyle = isArom ? pal.ringFillArom(ringAlpha) : pal.ringFillAliph(ringAlpha);
+      ctx.fill();
+
+      // Stage 2 sonar ripple
+      if (stage === 2) {
+        const sonarR = 14 + prog * 68;
+        ctx.strokeStyle = pal.sonarStroke(1 - prog);
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(rcx, rcy, sonarR, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // Stage 3+: High-contrast aromatic pi-ring circle (now crystal-clear on BOTH Light & Dark!)
+      if (isArom) {
+        const ringRad =
+          (ring.atoms.reduce((acc, id) => acc + Math.hypot(proj[id].sx - rcx, proj[id].sy - rcy), 0) /
+            ring.atoms.length) *
+          0.56;
+        ctx.save();
+        ctx.strokeStyle = stage === 3 ? pal.ringDashArom(easeOutCubic(prog)) : pal.ringDashRest;
+        ctx.lineWidth = stage === 3 ? 2.4 : isLight ? 1.8 : 1.5;
+        ctx.setLineDash([5, 4]);
+        ctx.lineDashOffset = -t * 28;
+        ctx.beginPath();
+        ctx.arc(rcx, rcy, ringRad, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+
+        if (stage === 3) {
+          for (let e = 0; e < 6; e++) {
+            const ang = t * 2.4 + (e * Math.PI * 2) / 6;
+            const ex = rcx + Math.cos(ang) * ringRad;
+            const ey = rcy + Math.sin(ang) * ringRad;
+            ctx.fillStyle = pal.piPhoton;
+            ctx.beginPath();
+            ctx.arc(ex, ey, 3.4, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+      }
+
+      // High-contrast ring badge pill
+      ctx.font = '700 10px "SF Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = isArom ? pal.ringLabelArom : pal.ringLabelAliph;
+      ctx.fillText(isArom ? `${ring.size}-ring · 6π` : `${ring.size}-ring`, rcx, rcy + 3.5);
+    });
+  }
+
+  // STAGE 6+: Highlight active torsion path
+  if (stage >= 6 && state.highlightedDihedral) {
+    const [i0, i1, i2, i3] = state.highlightedDihedral.atoms;
+    if (proj[i0] && proj[i1] && proj[i2] && proj[i3]) {
+      const glow = stage === 6 ? 0.72 + 0.28 * Math.sin(t * 6) : 0.5;
+      ctx.save();
+      ctx.strokeStyle = pal.torsionGlow(glow);
+      ctx.lineWidth = is2D ? 9 : 8;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(proj[i0].sx, proj[i0].sy);
+      ctx.lineTo(proj[i1].sx, proj[i1].sy);
+      ctx.lineTo(proj[i2].sx, proj[i2].sy);
+      ctx.lineTo(proj[i3].sx, proj[i3].sy);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // STAGE 5+ in 2D Mode: Subtle watercolor electrostatic halos behind atoms
+  if (is2D && stage >= 5) {
+    const blend = stage === 5 ? easeOutCubic(prog) : 0.78;
+    for (const p of proj) {
+      const a = p.atom;
+      if (a.is_lone_pair || (a.element === 'H' && !state.showLabels)) continue;
+      if (Math.abs(a.partial_charge) < 0.06) continue;
+      const haloR = (a.element === 'H' ? 14 : 24) + Math.min(18, Math.abs(a.partial_charge) * 26);
+      const col = a.partial_charge > 0
+        ? `rgba(10, 132, 255, ${(0.22 * blend).toFixed(3)})`
+        : `rgba(220, 38, 38, ${(0.22 * blend).toFixed(3)})`;
+      const g = ctx.createRadialGradient(p.sx, p.sy, 2, p.sx, p.sy, haloR);
+      g.addColorStop(0, col);
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(p.sx, p.sy, haloR, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Draw Bonds
+  const bondsSorted = mol.bonds
+    .map((b) => ({
+      b,
+      depth: (proj[b.a].depth + proj[b.b].depth) * 0.5,
+    }))
+    .sort((x, y) => x.depth - y.depth);
+
+  for (let idx = 0; idx < bondsSorted.length; idx++) {
+    const { b } = bondsSorted[idx];
+    const atomA = mol.atoms[b.a];
+    const atomB = mol.atoms[b.b];
+
+    // In 2D Skeletal Mode when Labels are off, hide nonpolar C-H sticks for pure ChemDraw skeletal elegance
+    if (
+      is2D &&
+      !state.showLabels &&
+      ((atomA.element === 'H' && atomB.element === 'C') ||
+        (atomB.element === 'H' && atomA.element === 'C'))
+    ) {
+      continue;
+    }
+
+    const pa = proj[b.a];
+    const pb = proj[b.b];
+    const bondT =
+      stage === 1
+        ? easeOutCubic(prog * 1.4 - (idx / Math.max(1, bondsSorted.length)) * 0.4)
+        : 1;
+    if (bondT <= 0.01) continue;
+
+    const ex = pa.sx + (pb.sx - pa.sx) * bondT;
+    const ey = pa.sy + (pb.sy - pa.sy) * bondT;
+
+    const dx = pb.sx - pa.sx;
+    const dy = pb.sy - pa.sy;
+    const len = Math.hypot(dx, dy) || 1;
+    let nx = -dy / len;
+    let ny = dx / len;
+
+    const useKekule = stage >= 3 && (stage > 3 || prog > 0.38);
+    const order = useKekule ? b.kekule_order : b.input_order;
+
+    let strokeColor = pal.bondDefault;
+    if (stage === 1) strokeColor = pal.bondStage1;
+    if (stage === 3 && b.is_aromatic) strokeColor = pal.bondArom;
+    if (stage === 6) {
+      const assigned = res.bonded.bonds[b.index];
+      if (assigned) {
+        strokeColor = assigned.exact ? pal.bondExact : pal.bondAnalog;
+      }
+    }
+
+    // Subtle lighter tone for C-H sticks in 2D mode
+    const isCH =
+      (atomA.element === 'H' && atomB.element === 'C') ||
+      (atomB.element === 'H' && atomA.element === 'C');
+
+    ctx.strokeStyle = strokeColor;
+    ctx.lineCap = 'round';
+    if (is2D && isCH) {
+      ctx.globalAlpha = 0.48;
+    }
+
+    if (order === 'Double') {
+      const rc = bondRingCenter.get(b.index);
+      if (is2D && rc) {
+        // ACS-style inward-offset double bond for rings!
+        const mx = (pa.sx + pb.sx) * 0.5;
+        const my = (pa.sy + pb.sy) * 0.5;
+        const dot = (rc.x - mx) * nx + (rc.y - my) * ny;
+        if (dot < 0) {
+          nx = -nx;
+          ny = -ny;
+        }
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.moveTo(pa.sx, pa.sy);
+        ctx.lineTo(ex, ey);
+        ctx.stroke();
+
+        // Inner parallel bar shortened by 14% at each end
+        const off = 5.5;
+        const inset = 0.14;
+        const ix0 = pa.sx + dx * inset + nx * off;
+        const iy0 = pa.sy + dy * inset + ny * off;
+        const ix1 = pa.sx + dx * (bondT * (1 - inset)) + nx * off;
+        const iy1 = pa.sy + dy * (bondT * (1 - inset)) + ny * off;
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.moveTo(ix0, iy0);
+        ctx.lineTo(ix1, iy1);
+        ctx.stroke();
+      } else {
+        const off = is2D ? 3.5 : 3.2;
+        ctx.lineWidth = is2D ? 2.4 : 2.3;
+        ctx.beginPath();
+        ctx.moveTo(pa.sx + nx * off, pa.sy + ny * off);
+        ctx.lineTo(ex + nx * off, ey + ny * off);
+        ctx.moveTo(pa.sx - nx * off, pa.sy - ny * off);
+        ctx.lineTo(ex - nx * off, ey - ny * off);
+        ctx.stroke();
+      }
+    } else if (order === 'Triple') {
+      const off = 4.4;
+      ctx.lineWidth = 2.0;
+      for (const s of [-1, 0, 1]) {
+        ctx.beginPath();
+        ctx.moveTo(pa.sx + nx * off * s, pa.sy + ny * off * s);
+        ctx.lineTo(ex + nx * off * s, ey + ny * off * s);
+        ctx.stroke();
+      }
+    } else if (order === 'Aromatic') {
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.moveTo(pa.sx, pa.sy);
+      ctx.lineTo(ex, ey);
+      ctx.stroke();
+      ctx.save();
+      ctx.setLineDash([4, 4]);
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(pa.sx + nx * 3.8, pa.sy + ny * 3.8);
+      ctx.lineTo(ex + nx * 3.8, ey + ny * 3.8);
+      ctx.stroke();
+      ctx.restore();
+    } else {
+      ctx.lineWidth = is2D ? (isCH ? 1.8 : 2.6) : 2.8;
+      ctx.beginPath();
+      ctx.moveTo(pa.sx, pa.sy);
+      ctx.lineTo(ex, ey);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+
+    // STAGE 5: BCI Charge-Flow Particles along bonds
+    if (stage === 5) {
+      const contrib = res.charges.contributions[b.index];
+      if (contrib && Math.abs(contrib.delta_q_on_a) > 0.008) {
+        const dir = contrib.delta_q_on_a < 0 ? -1 : 1;
+        const speed = 0.65 + Math.min(1.4, Math.abs(contrib.delta_q_on_a) * 3.5);
+        for (let k = 0; k < 2; k++) {
+          let u = (t * speed + k * 0.5) % 1;
+          if (dir < 0) u = 1 - u;
+          const px = pa.sx + dx * u;
+          const py = pa.sy + dy * u;
+          ctx.fillStyle = contrib.penalty > 0.5 ? pal.bciParticleAnalog : pal.bciParticleExact;
+          ctx.beginPath();
+          ctx.arc(px, py, 3.0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+  }
+
+  // STAGE 4+: Halogen σ-Hole Collinear LPH Beams
+  if (stage >= 4) {
+    const lpAnim = stage === 4 ? springOut(Math.max(0, (prog - 0.25) / 0.75)) : 1;
+    for (const lp of mol.atoms) {
+      if (!lp.is_lone_pair || !lp.lone_pair_spec) continue;
+      const hostP = proj[lp.lone_pair_spec.host_index];
+      const lpP = proj[lp.index];
+      const tx = hostP.sx + (lpP.sx - hostP.sx) * lpAnim;
+      const ty = hostP.sy + (lpP.sy - hostP.sy) * lpAnim;
+
+      const grad = ctx.createLinearGradient(hostP.sx, hostP.sy, tx, ty);
+      grad.addColorStop(0, pal.lphBeamStart);
+      grad.addColorStop(1, pal.lphBeamEnd);
+      ctx.save();
+      ctx.strokeStyle = grad;
+      ctx.lineWidth = 3.0;
+      ctx.setLineDash([5, 3]);
+      ctx.lineDashOffset = -t * 24;
+      ctx.beginPath();
+      ctx.moveTo(hostP.sx, hostP.sy);
+      ctx.lineTo(tx, ty);
+      ctx.stroke();
+      ctx.restore();
+
+      const haloR = (10 + 3 * Math.sin(t * 5)) * lpAnim;
+      const hGrad = ctx.createRadialGradient(tx, ty, 1, tx, ty, haloR * 2.2);
+      hGrad.addColorStop(0, isLight ? 'rgba(124, 58, 237, 0.45)' : 'rgba(191, 90, 242, 0.75)');
+      hGrad.addColorStop(0.5, isLight ? 'rgba(0, 113, 227, 0.20)' : 'rgba(100, 210, 255, 0.35)');
+      hGrad.addColorStop(1, 'rgba(100, 210, 255, 0)');
+      ctx.fillStyle = hGrad;
+      ctx.beginPath();
+      ctx.arc(tx, ty, haloR * 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Draw Atoms: 2D Skeletal Publication Style vs 3D Glassy Spheres
+  if (is2D) {
+    drawAtoms2DSkeletal(proj, mol, stage, prog, pal);
+  } else {
+    drawAtoms3DSpheres(proj, mol, stage, prog, pal);
+  }
+}
+
+function drawAtoms2DSkeletal(proj, mol, stage, prog, pal) {
+  for (const p of proj) {
+    const a = p.atom;
+    if (a.is_lone_pair && stage < 4) continue;
+    if (a.element === 'H' && !state.showLabels && a.index !== state.hoveredAtomIdx) continue;
+
+    let pop = 1;
+    if (stage === 1) {
+      const delay = (a.index / Math.max(1, mol.atoms.length)) * 0.45;
+      pop = springOut((prog - delay) / (1 - delay));
+    } else if (a.is_lone_pair && stage === 4) {
+      pop = springOut(Math.max(0, (prog - 0.35) / 0.65));
+    }
+    if (pop <= 0.02) continue;
+
+    const isHovered = a.index === state.hoveredAtomIdx;
+    const isCarbon = a.element === 'C';
+    const isH = a.element === 'H';
+    const baseCol = pal.elemColors[a.element] || '#64748b';
+
+    if (isCarbon && !isHovered) {
+      // Clean skeletal vertex dot (subtle, ACS-inspired)
+      const vr = stage >= 5 ? 4.4 : 3.4;
+      const fill = stage >= 5 ? mixChargeColor(baseCol, a.partial_charge, 0.72) : baseCol;
+      ctx.fillStyle = fill;
+      ctx.beginPath();
+      ctx.arc(p.sx, p.sy, vr * pop, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (state.showLabels) {
+        if (stage === 4) {
+          drawMicroTag(p.sx, p.sy + 15, a.cgenff_type, pal.canvasAccentBlue, pal);
+        } else if (stage === 5 && Math.abs(a.partial_charge) > 0.04) {
+          const qStr = `${a.partial_charge >= 0 ? '+' : ''}${a.partial_charge.toFixed(2)}`;
+          drawMicroTag(
+            p.sx,
+            p.sy + 15,
+            qStr,
+            a.partial_charge >= 0 ? pal.canvasAccentBlue : pal.canvasAccentRed,
+            pal
+          );
+        } else if (stage >= 6) {
+          drawMicroTag(p.sx, p.sy + 15, a.cgenff_type, pal.canvasAccentBlue, pal);
+        }
+      }
+      continue;
+    }
+
+    // Heteroatoms, LPH, hovered carbons, or shown Hydrogens: crisp knockout halo + bold element symbol
+    const clearR = isH ? 8.5 : a.is_lone_pair ? 11.5 : 12.5;
+    ctx.fillStyle = pal.haloClear;
+    ctx.beginPath();
+    ctx.arc(p.sx, p.sy, clearR * pop, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (isHovered || a.is_lone_pair) {
+      ctx.strokeStyle = a.is_lone_pair ? pal.canvasAccentPurple : pal.canvasAccentBlue;
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+    }
+
+    ctx.textAlign = 'center';
+    ctx.font = isH
+      ? '600 10.5px -apple-system, sans-serif'
+      : '700 13.5px -apple-system, sans-serif';
+    ctx.fillStyle = a.is_lone_pair ? pal.canvasAccentPurple : baseCol;
+    const sym = a.is_lone_pair ? a.name : isHovered ? a.name : a.element;
+    ctx.fillText(sym, p.sx, p.sy + (isH ? 3.5 : 4.8));
+
+    if (state.showLabels && (!isH || isHovered)) {
+      if (stage === 4) {
+        drawMicroTag(
+          p.sx,
+          p.sy + clearR + 9,
+          a.cgenff_type,
+          a.is_lone_pair ? pal.canvasAccentPurple : pal.canvasAccentBlue,
+          pal
+        );
+      } else if (stage >= 5 && (Math.abs(a.partial_charge) > 0.04 || a.is_lone_pair)) {
+        const qStr = `${a.partial_charge >= 0 ? '+' : ''}${a.partial_charge.toFixed(2)}`;
+        drawMicroTag(
+          p.sx,
+          p.sy + clearR + 9,
+          stage === 5 ? qStr : a.cgenff_type,
+          a.partial_charge >= 0 ? pal.canvasAccentBlue : pal.canvasAccentRed,
+          pal
+        );
+      }
+    }
+  }
+}
+
+function drawAtoms3DSpheres(proj, mol, stage, prog, pal) {
+  const atomsSorted = [...proj].sort((a, b) => a.depth - b.depth);
+  for (let i = 0; i < atomsSorted.length; i++) {
+    const p = atomsSorted[i];
+    const a = p.atom;
+
+    if (a.is_lone_pair && stage < 4) continue;
+
+    let pop = 1;
+    if (stage === 1) {
+      const delay = (a.index / Math.max(1, mol.atoms.length)) * 0.45;
+      pop = springOut((prog - delay) / (1 - delay));
+    } else if (a.is_lone_pair && stage === 4) {
+      pop = springOut(Math.max(0, (prog - 0.35) / 0.65));
+    }
+    if (pop <= 0.02) continue;
+
+    const baseR = a.is_lone_pair
+      ? 7.8
+      : a.element === 'H'
+        ? 7.8
+        : a.element === 'Cl' || a.element === 'Br'
+          ? 14.5
+          : 12.2;
+    const radius = baseR * p.persp * pop * (a.index === state.hoveredAtomIdx ? 1.28 : 1.0);
+
+    let fillColor = pal.elemColors[a.element] || '#94a3b8';
+    if (stage >= 5 && !a.is_lone_pair) {
+      const blend = stage === 5 ? easeOutCubic(prog) : 0.72;
+      fillColor = mixChargeColor(fillColor, a.partial_charge, blend);
+    }
+
+    if (stage >= 5 && Math.abs(a.partial_charge) > 0.14) {
+      const auraR = radius * (1.8 + Math.min(1.2, Math.abs(a.partial_charge) * 2.0));
+      const auraCol =
+        a.partial_charge > 0
+          ? pal.isLight
+            ? 'rgba(0, 113, 227, 0.22)'
+            : 'rgba(10, 132, 255, 0.28)'
+          : pal.isLight
+            ? 'rgba(220, 38, 38, 0.22)'
+            : 'rgba(255, 69, 58, 0.28)';
+      const ag = ctx.createRadialGradient(p.sx, p.sy, radius * 0.4, p.sx, p.sy, auraR);
+      ag.addColorStop(0, auraCol);
+      ag.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = ag;
+      ctx.beginPath();
+      ctx.arc(p.sx, p.sy, auraR, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    const sg = ctx.createRadialGradient(
+      p.sx - radius * 0.32,
+      p.sy - radius * 0.32,
+      radius * 0.12,
+      p.sx,
+      p.sy,
+      radius
+    );
+    sg.addColorStop(0, '#ffffff');
+    sg.addColorStop(0.28, fillColor);
+    sg.addColorStop(1, shadeHex(fillColor, -42));
+
+    ctx.fillStyle = sg;
+    ctx.beginPath();
+    ctx.arc(p.sx, p.sy, radius, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle =
+      a.index === state.hoveredAtomIdx
+        ? pal.isLight
+          ? '#0f172a'
+          : '#ffffff'
+        : a.is_lone_pair
+          ? pal.canvasAccentPurple
+          : pal.isLight
+            ? 'rgba(15, 23, 42, 0.20)'
+            : 'rgba(255, 255, 255, 0.35)';
+    ctx.lineWidth = a.index === state.hoveredAtomIdx ? 2.4 : 1.0;
+    ctx.stroke();
+
+    if (state.showLabels && (a.element !== 'H' || a.index === state.hoveredAtomIdx || a.is_lone_pair)) {
+      ctx.textAlign = 'center';
+      ctx.font = '700 9.5px -apple-system, sans-serif';
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(a.name, p.sx, p.sy + 3.2);
+
+      if (stage === 4) {
+        drawMicroTag(
+          p.sx,
+          p.sy + radius + 11,
+          a.cgenff_type,
+          a.is_lone_pair ? pal.canvasAccentPurple : pal.canvasAccentBlue,
+          pal
+        );
+      } else if (stage >= 5 && (Math.abs(a.partial_charge) > 0.04 || a.is_lone_pair)) {
+        const qStr = `${a.partial_charge >= 0 ? '+' : ''}${a.partial_charge.toFixed(2)}`;
+        drawMicroTag(
+          p.sx,
+          p.sy + radius + 11,
+          stage === 5 ? qStr : a.cgenff_type,
+          a.partial_charge >= 0 ? pal.canvasAccentBlue : pal.canvasAccentRed,
+          pal
+        );
+      }
+    }
+  }
+}
+
+function drawMicroTag(x, y, text, accent, pal) {
+  ctx.save();
+  ctx.font = '600 9px "SF Mono", monospace';
+  const tw = ctx.measureText(text).width + 9;
+  ctx.shadowColor = pal.tagShadow;
+  ctx.shadowBlur = pal.isLight ? 6 : 8;
+  ctx.shadowOffsetY = 2;
+  ctx.fillStyle = pal.tagBg;
+  roundRect(ctx, x - tw / 2, y - 8, tw, 13.5, 5);
+  ctx.fill();
+  ctx.shadowColor = 'transparent';
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = pal.isLight ? 1.0 : 0.85;
+  ctx.stroke();
+  ctx.fillStyle = pal.tagText;
+  ctx.textAlign = 'center';
+  ctx.fillText(text, x, y + 1.8);
+  ctx.restore();
+}
+
+function drawSubtleGrid(w, h, pal) {
+  ctx.save();
+  ctx.fillStyle = pal.gridDot;
+  const step = 28;
+  for (let x = step; x < w; x += step) {
+    for (let y = step; y < h; y += step) {
+      ctx.fillRect(x, y, 1.2, 1.2);
+    }
+  }
+  ctx.restore();
+}
+
+function drawFourierOscilloscope(dihedral, timeSec) {
+  const w = fourierCanvas.width;
+  const h = fourierCanvas.height;
+  const isLight = document.documentElement.dataset.theme === 'light';
+  fctx.clearRect(0, 0, w, h);
+
+  const samples = 120;
+  const vals = [];
+  let maxV = 0.5;
+  for (let i = 0; i <= samples; i++) {
+    const phi = (i / samples) * Math.PI * 2 - Math.PI;
+    let v = 0;
+    for (const term of dihedral.terms) {
+      const deltaRad = (term.delta * Math.PI) / 180;
+      v += term.kchi * (1 + Math.cos(term.n * phi - deltaRad));
+    }
+    vals.push(v);
+    if (v > maxV) maxV = v;
+  }
+
+  fctx.strokeStyle = isLight ? 'rgba(15, 23, 42, 0.16)' : 'rgba(255, 255, 255, 0.14)';
+  fctx.lineWidth = 1;
+  fctx.beginPath();
+  fctx.moveTo(4, h - 10);
+  fctx.lineTo(w - 4, h - 10);
+  fctx.stroke();
+
+  const grad = fctx.createLinearGradient(0, 0, w, 0);
+  if (isLight) {
+    grad.addColorStop(0, '#0071e3');
+    grad.addColorStop(0.5, '#7c3aed');
+    grad.addColorStop(1, '#d97706');
+  } else {
+    grad.addColorStop(0, '#64d2ff');
+    grad.addColorStop(0.5, '#bf5af2');
+    grad.addColorStop(1, '#ff9f0a');
+  }
+
+  fctx.strokeStyle = grad;
+  fctx.lineWidth = 2.3;
+  fctx.beginPath();
+  for (let i = 0; i <= samples; i++) {
+    const x = 6 + (i / samples) * (w - 12);
+    const y = h - 12 - (vals[i] / maxV) * (h - 22);
+    if (i === 0) fctx.moveTo(x, y);
+    else fctx.lineTo(x, y);
+  }
+  fctx.stroke();
+
+  const cursor = (timeSec * 0.35) % 1;
+  const idx = Math.floor(cursor * samples);
+  const bx = 6 + cursor * (w - 12);
+  const by = h - 12 - (vals[idx] / maxV) * (h - 22);
+  fctx.fillStyle = isLight ? '#0f172a' : '#ffffff';
+  fctx.beginPath();
+  fctx.arc(bx, by, 3.2, 0, Math.PI * 2);
+  fctx.fill();
+}
+
+function roundRect(c, x, y, w, h, r) {
+  c.beginPath();
+  c.moveTo(x + r, y);
+  c.arcTo(x + w, y, x + w, y + h, r);
+  c.arcTo(x + w, y + h, x, y + h, r);
+  c.arcTo(x, y + h, x, y, r);
+  c.arcTo(x, y, x + w, y, r);
+  c.closePath();
+}
+
+function mixChargeColor(hex, charge, blend) {
+  const c0 = hexToRgb(hex);
+  const target = charge >= 0 ? { r: 10, g: 132, b: 255 } : { r: 235, g: 55, b: 48 };
+  const mag = Math.min(1, Math.abs(charge) * 2.1) * blend;
+  const r = Math.round(c0.r + (target.r - c0.r) * mag);
+  const g = Math.round(c0.g + (target.g - c0.g) * mag);
+  const b = Math.round(c0.b + (target.b - c0.b) * mag);
+  return rgbToHex(r, g, b);
+}
+
+function hexToRgb(hex) {
+  const h = hex.replace('#', '');
+  return {
+    r: parseInt(h.slice(0, 2), 16) || 150,
+    g: parseInt(h.slice(2, 4), 16) || 150,
+    b: parseInt(h.slice(4, 6), 16) || 160,
+  };
+}
+
+function rgbToHex(r, g, b) {
+  return (
+    '#' +
+    [r, g, b]
+      .map((v) => Math.max(0, Math.min(255, v)).toString(16).padStart(2, '0'))
+      .join('')
+  );
+}
+
+function shadeHex(hex, delta) {
+  const { r, g, b } = hexToRgb(hex);
+  return rgbToHex(r + delta, g + delta, b + delta);
+}
+
+function escapeHtml(s) {
+  return String(s).replace(
+    /[&<>"']/g,
+    (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m])
+  );
+}
+
+// =========================================================================
+// UI INTERACTIONS & EVENT BINDINGS
+// =========================================================================
+function bindUI() {
+  // Speed segmented control
+  document.querySelectorAll('#speed-control .seg-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#speed-control .seg-btn').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      state.speed = Number(btn.dataset.speed);
+      startChoreography();
+    });
+  });
+
+  // Replay button
+  document.getElementById('btn-replay').addEventListener('click', () => {
+    if (state.speed === 0) state.speed = 1.0;
+    startChoreography();
+  });
+
+  // Apple Dark / Light Theme Segmented Switch
+  document.querySelectorAll('#theme-control .seg-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#theme-control .seg-btn').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      document.documentElement.dataset.theme = btn.dataset.themeVal;
+    });
+  });
+
+  // 3D / 2D Diagram View Mode Segmented Switch
+  const orbitBtn = document.getElementById('btn-turntable');
+  document.querySelectorAll('#view-mode-control .seg-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#view-mode-control .seg-btn').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      state.viewMode = btn.dataset.view;
+      orbitBtn.style.display = state.viewMode === '3d' ? '' : 'none';
+    });
+  });
+
+  // Canvas controls
+  orbitBtn.addEventListener('click', (e) => {
+    state.turntable = !state.turntable;
+    e.currentTarget.classList.toggle('active', state.turntable);
+  });
+  document.getElementById('btn-labels').addEventListener('click', (e) => {
+    state.showLabels = !state.showLabels;
+    e.currentTarget.classList.toggle('active', state.showLabels);
+  });
+  document.getElementById('btn-reset-cam').addEventListener('click', () => {
+    state.rotX = 0.18;
+    state.rotY = 0.25;
+    state.panX = 0;
+    state.panY = 0;
+    state.zoom = 1.0;
+  });
+
+  // Canvas pointer orbit (3D) / pan (2D) & atom hover tooltip
+  canvas.addEventListener('pointerdown', (e) => {
+    state.dragging = true;
+    state.dragLast = { x: e.clientX, y: e.clientY };
+    canvas.setPointerCapture(e.pointerId);
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    const rect = canvas.getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    const my = e.clientY - rect.top;
+
+    if (state.dragging) {
+      const dx = e.clientX - state.dragLast.x;
+      const dy = e.clientY - state.dragLast.y;
+      if (state.viewMode === '2d') {
+        state.panX += dx;
+        state.panY += dy;
+      } else {
+        state.rotY += dx * 0.008;
+        state.rotX = Math.max(-1.4, Math.min(1.4, state.rotX + dy * 0.008));
+      }
+      state.dragLast = { x: e.clientX, y: e.clientY };
+      tooltipEl.classList.add('hidden');
+      return;
+    }
+
+    let hit = null;
+    let bestD = 20;
+    for (const p of state.projectedAtoms) {
+      if (p.atom.is_lone_pair && state.currentStage < 4) continue;
+      const d = Math.hypot(p.sx - mx, p.sy - my);
+      if (d < bestD) {
+        bestD = d;
+        hit = p;
+      }
+    }
+    if (hit) {
+      state.hoveredAtomIdx = hit.atom.index;
+      const a = hit.atom;
+      tooltipEl.innerHTML = `
+        <div style="display:flex;justify-content:space-between;gap:12px;align-items:center">
+          <strong>${escapeHtml(a.name)} (${escapeHtml(a.element)})</strong>
+          <span class="type-badge ${a.is_lone_pair ? 'lph' : ''}">${escapeHtml(a.cgenff_type)}</span>
+        </div>
+        <div class="mono" style="font-size:10.5px;color:var(--text-secondary);margin-top:4px">
+          q = ${a.partial_charge >= 0 ? '+' : ''}${a.partial_charge.toFixed(3)} e · pen = ${a.charge_penalty.toFixed(1)}
+        </div>
+      `;
+      tooltipEl.style.left = `${Math.min(rect.width - 190, mx + 14)}px`;
+      tooltipEl.style.top = `${Math.max(10, my - 24)}px`;
+      tooltipEl.classList.remove('hidden');
+    } else {
+      state.hoveredAtomIdx = -1;
+      tooltipEl.classList.add('hidden');
+    }
+  });
+  canvas.addEventListener('pointerup', () => { state.dragging = false; });
+  canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    state.zoom = Math.max(0.55, Math.min(2.6, state.zoom * (e.deltaY > 0 ? 0.93 : 1.07)));
+  }, { passive: false });
+
+  // Inspector Tabs
+  document.querySelectorAll('#inspector-tabs .seg-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#inspector-tabs .seg-btn').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      const target = btn.dataset.tab;
+      document.querySelectorAll('.tab-panel').forEach((p) => {
+        p.classList.toggle('active', p.id === `tab-${target}`);
+      });
+    });
+  });
+
+  // Bonded Sub-tabs
+  document.querySelectorAll('#bonded-subtabs .sub-pill').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#bonded-subtabs .sub-pill').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      state.activeBondedSubtab = btn.dataset.btype;
+      if (state.result) renderBondedList(state.result);
+    });
+  });
+
+  // Export Format Chips
+  document.querySelectorAll('#export-formats .fmt-chip').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#export-formats .fmt-chip').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      state.activeExportFmt = btn.dataset.fmt;
+      state.activeExportExt = btn.dataset.ext;
+      if (state.result) renderExportCode(state.result);
+    });
+  });
+
+  document.getElementById('btn-copy-out').addEventListener('click', async (e) => {
+    if (!state.result) return;
+    await navigator.clipboard.writeText(state.result.outputs[state.activeExportFmt] || '');
+    const btn = e.currentTarget;
+    btn.textContent = 'Copied!';
+    setTimeout(() => { btn.textContent = 'Copy'; }, 1200);
+  });
+
+  document.getElementById('btn-dl-out').addEventListener('click', () => {
+    if (!state.result) return;
+    const text = state.result.outputs[state.activeExportFmt] || '';
+    const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${state.result.molecule.name}.${state.activeExportExt}`;
+    a.click();
+    URL.revokeObjectURL(url);
+  });
+
+  // Drag & Drop Ligand Upload
+  const dropZone = document.getElementById('drop-zone');
+  const fileInput = document.getElementById('file-input');
+  dropZone.addEventListener('click', () => fileInput.click());
+  dropZone.addEventListener('dragover', (e) => { e.preventDefault(); dropZone.classList.add('dragover'); });
+  dropZone.addEventListener('dragleave', () => dropZone.classList.remove('dragover'));
+  dropZone.addEventListener('drop', async (e) => {
+    e.preventDefault();
+    dropZone.classList.remove('dragover');
+    const file = e.dataTransfer.files[0];
+    if (file) {
+      const txt = await file.text();
+      runParameterization(txt, file.name);
+    }
+  });
+  fileInput.addEventListener('change', async () => {
+    const file = fileInput.files[0];
+    if (file) {
+      const txt = await file.text();
+      runParameterization(txt, file.name);
+      fileInput.value = '';
+    }
+  });
+
+  // Modals
+  document.getElementById('btn-paste-modal').addEventListener('click', () => {
+    document.getElementById('paste-modal').classList.remove('hidden');
+  });
+  document.getElementById('btn-load-ff').addEventListener('click', () => {
+    document.getElementById('ff-modal').classList.remove('hidden');
+  });
+  document.querySelectorAll('[data-close]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.getElementById(btn.dataset.close).classList.add('hidden');
+    });
+  });
+
+  document.getElementById('btn-run-paste').addEventListener('click', () => {
+    const txt = document.getElementById('paste-textarea').value.trim();
+    if (!txt) return;
+    document.getElementById('paste-modal').classList.add('hidden');
+    runParameterization(txt, 'pasted.mol2');
+  });
+
+  document.getElementById('btn-fetch-official').addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    const orig = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'Downloading official CHARMM36 toppar…';
+    try {
+      const res = await fetch('/api/forcefield/fetch-official', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) {
+        alert(data.error || 'Download failed');
+        return;
+      }
+      await loadForceFieldStats();
+      document.getElementById('ff-modal').classList.add('hidden');
+      if (state.lastInput.content) {
+        runParameterization(state.lastInput.content, state.lastInput.filename);
+      }
+    } finally {
+      btn.disabled = false;
+      btn.textContent = orig;
+    }
+  });
+
+  document.getElementById('btn-apply-ff').addEventListener('click', async () => {
+    const rtfFile = document.getElementById('rtf-file-input').files[0];
+    const prmFile = document.getElementById('prm-file-input').files[0];
+    const rtf = rtfFile ? await rtfFile.text() : null;
+    const prm = prmFile ? await prmFile.text() : null;
+    if (!rtf && !prm) {
+      alert('Please choose an RTF and/or PRM file.');
+      return;
+    }
+    const res = await fetch('/api/forcefield/load', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        label: [rtfFile?.name, prmFile?.name].filter(Boolean).join(' + '),
+        rtf,
+        prm,
+      }),
+    });
+    if (res.ok) {
+      await loadForceFieldStats();
+      document.getElementById('ff-modal').classList.add('hidden');
+      if (state.lastInput.content) {
+        runParameterization(state.lastInput.content, state.lastInput.filename);
+      }
+    }
+  });
+}

@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kekulé Studio · Rust Forcefield Engine</title>
+  <link rel="icon" type="image/png" href="/logo.png" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- Ambient Apple Mesh Gradient Backdrop -->
+  <div class="ambient-bg" aria-hidden="true">
+    <div class="orb orb-1"></div>
+    <div class="orb orb-2"></div>
+    <div class="orb orb-3"></div>
+  </div>
+
+  <div class="app-shell">
+    <!-- macOS Unified Glass Toolbar -->
+    <header class="toolbar glass">
+      <div class="toolbar-left">
+        <div class="traffic-lights" aria-hidden="true">
+          <span class="tl tl-red"></span>
+          <span class="tl tl-yellow"></span>
+          <span class="tl tl-green"></span>
+        </div>
+        <div class="brand">
+          <img src="/logo.png" alt="Kekulé" class="brand-logo" />
+          <div>
+            <div class="brand-title">Kekulé Studio</div>
+            <div class="brand-sub">Pure Rust 7-Stage Forcefield Engine</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="toolbar-center">
+        <div class="segmented-control" id="speed-control" role="group" aria-label="Motion Speed">
+          <button class="seg-btn" data-speed="0.6">Cinematic</button>
+          <button class="seg-btn active" data-speed="1.0">1×</button>
+          <button class="seg-btn" data-speed="2.0">2×</button>
+          <button class="seg-btn" data-speed="0">Instant</button>
+        </div>
+        <button class="apple-btn primary" id="btn-replay" title="Replay 7-stage conversion choreography">
+          <svg viewBox="0 0 20 20" fill="currentColor" width="14" height="14">
+            <path d="M4.5 10a5.5 5.5 0 1 1 1.6 3.9l1.1-1.1A4 4 0 1 0 6 10h2.2l-3 3.2L2.2 10H4.5z"/>
+          </svg>
+          <span>Convert &amp; Animate</span>
+        </button>
+      </div>
+
+      <div class="toolbar-right">
+        <div class="ff-pill" id="ff-stats-pill" title="Loaded CHARMM36 CGenFF Force Field">
+          <span class="pulse-dot"></span>
+          <span id="ff-stats-text">Loading FF…</span>
+        </div>
+        <button class="apple-btn ghost" id="btn-load-ff" title="Load official top_all36_cgenff.rtf &amp; par_all36_cgenff.prm">
+          Load RTF/PRM
+        </button>
+        <div class="segmented-control theme-switch" id="theme-control" role="group" aria-label="Appearance">
+          <button class="seg-btn active" data-theme-val="dark" title="Dark Mode">Dark</button>
+          <button class="seg-btn" data-theme-val="light" title="Light Mode">Light</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main 3-Column macOS Studio Workspace -->
+    <main class="workspace">
+      <!-- Left Sidebar: Ligands & File Drop -->
+      <aside class="sidebar glass">
+        <div class="sidebar-section">
+          <div class="section-label">Ligand Input</div>
+          <div class="drop-zone" id="drop-zone">
+            <input type="file" id="file-input" accept=".mol2,.sdf,.mol,.pdb" hidden />
+            <div class="drop-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" width="22" height="22">
+                <path d="M12 16V5m0 0-4 4m4-4 4 4" stroke-linecap="round" stroke-linejoin="round"/>
+                <path d="M4 15.5v2A2.5 2.5 0 0 0 6.5 20h11a2.5 2.5 0 0 0 2.5-2.5v-2" stroke-linecap="round"/>
+              </svg>
+            </div>
+            <div class="drop-title">Drop .mol2, .sdf, or .pdb</div>
+            <div class="drop-sub">or click to browse · zero server upload</div>
+          </div>
+          <button class="apple-btn subtle full-width" id="btn-paste-modal">Paste Structure Text…</button>
+        </div>
+
+        <div class="sidebar-section flex-grow">
+          <div class="section-label">Showcase Ligands</div>
+          <div class="ligand-list" id="ligand-list"></div>
+        </div>
+
+        <div class="sidebar-footer">
+          <div class="metric-row">
+            <span>Rust Pipeline</span>
+            <span class="mono tabular" id="metric-rust-time">—</span>
+          </div>
+          <div class="metric-row">
+            <span>Total Charge</span>
+            <span class="mono tabular" id="metric-qtot">—</span>
+          </div>
+          <div class="metric-row">
+            <span>Max Penalty</span>
+            <span class="mono tabular" id="metric-max-pen">—</span>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Center: Motion Graphics Stage + 7-Stage Choreographed Timeline -->
+      <section class="center-stage">
+        <div class="canvas-card glass" id="canvas-card">
+          <!-- Floating Stage Banner -->
+          <div class="stage-hud-top">
+            <div class="stage-pill" id="active-stage-pill">
+              <span class="stage-badge" id="hud-stage-num">STAGE 1 / 7</span>
+              <span class="stage-title" id="hud-stage-title">Graph Parser &amp; Sanitizer</span>
+            </div>
+            <div class="canvas-controls">
+              <div class="segmented-control compact" id="view-mode-control" role="group" aria-label="View Mode">
+                <button class="seg-btn active" data-view="3d">3D</button>
+                <button class="seg-btn" data-view="2d">2D Diagram</button>
+              </div>
+              <button class="mini-pill active" id="btn-turntable" title="Toggle smooth 3D orbit">Orbit</button>
+              <button class="mini-pill active" id="btn-labels" title="Show atom labels &amp; types">Labels</button>
+              <button class="mini-pill" id="btn-reset-cam" title="Reset camera view">Reset</button>
+            </div>
+          </div>
+
+          <!-- High-DPI Motion Graphics Molecular Canvas -->
+          <canvas id="mol-canvas"></canvas>
+
+          <!-- Floating Live Stage Description + Progress Bar -->
+          <div class="stage-hud-bottom">
+            <div class="stage-caption">
+              <div class="caption-highlight" id="hud-stage-highlight">Ready to parameterize…</div>
+              <div class="caption-details" id="hud-stage-details"></div>
+            </div>
+            <!-- Live Fourier Torsion Potential Oscilloscope (visible in Stage 6 & 7) -->
+            <div class="fourier-hud glass-inner" id="fourier-hud">
+              <div class="fourier-header">
+                <span class="fourier-tag">MULTI-TERM FOURIER</span>
+                <span class="fourier-types mono" id="fourier-types">CG2R51–CG2O2–OG302–CG321</span>
+              </div>
+              <canvas id="fourier-canvas" width="240" height="72"></canvas>
+            </div>
+          </div>
+
+          <!-- Hover Atom/Bond Glass Tooltip -->
+          <div class="atom-tooltip glass-inner hidden" id="atom-tooltip"></div>
+
+          <!-- Continuous Stage Progress Hairline -->
+          <div class="progress-track">
+            <div class="progress-fill" id="stage-progress-fill"></div>
+          </div>
+        </div>
+
+        <!-- 7-Stage Interactive Timeline Ribbon -->
+        <div class="timeline-ribbon" id="timeline-ribbon"></div>
+      </section>
+
+      <!-- Right Inspector Panel -->
+      <aside class="inspector glass">
+        <div class="inspector-header">
+          <div class="segmented-control full" id="inspector-tabs">
+            <button class="seg-btn active" data-tab="atoms">Atoms &amp; BCI</button>
+            <button class="seg-btn" data-tab="bonded">Bonded</button>
+            <button class="seg-btn" data-tab="outputs">Exports</button>
+          </div>
+        </div>
+
+        <!-- Tab 1: Atoms, Types, Lone Pairs & BCI Charges -->
+        <div class="tab-panel active" id="tab-atoms">
+          <div class="summary-chips" id="atom-summary-chips"></div>
+          <div class="table-wrap">
+            <table class="apple-table">
+              <thead>
+                <tr>
+                  <th>Atom</th>
+                  <th>CGenFF Type</th>
+                  <th class="num">Charge (e)</th>
+                  <th class="num">Penalty</th>
+                </tr>
+              </thead>
+              <tbody id="atoms-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Tab 2: Bonded Parameters & Analogy Penalties -->
+        <div class="tab-panel" id="tab-bonded">
+          <div class="sub-tabs" id="bonded-subtabs">
+            <button class="sub-pill active" data-btype="dihedrals">Dihedrals</button>
+            <button class="sub-pill" data-btype="angles">Angles</button>
+            <button class="sub-pill" data-btype="bonds">Bonds</button>
+            <button class="sub-pill" data-btype="impropers">Impropers</button>
+          </div>
+          <div class="bonded-list" id="bonded-list"></div>
+        </div>
+
+        <!-- Tab 3: Multi-Format Export Files -->
+        <div class="tab-panel" id="tab-outputs">
+          <div class="export-formats" id="export-formats">
+            <button class="fmt-chip active" data-fmt="charmm_str" data-ext="str">CHARMM .str</button>
+            <button class="fmt-chip" data-fmt="gromacs_itp" data-ext="itp">GROMACS .itp</button>
+            <button class="fmt-chip" data-fmt="gromacs_prm" data-ext="prm">GROMACS .prm</button>
+            <button class="fmt-chip" data-fmt="gromacs_gro" data-ext="gro">GROMACS .gro</button>
+            <button class="fmt-chip" data-fmt="cgenff_mol2" data-ext="kekule.mol2">.kekule.mol2</button>
+            <button class="fmt-chip" data-fmt="openmm_xml" data-ext="xml">OpenMM .xml</button>
+          </div>
+          <div class="export-actions">
+            <span class="export-meta mono" id="export-meta">—</span>
+            <div class="btn-group">
+              <button class="apple-btn subtle sm" id="btn-copy-out">Copy</button>
+              <button class="apple-btn primary sm" id="btn-dl-out">Download</button>
+            </div>
+          </div>
+          <pre class="code-viewer mono" id="code-viewer"></pre>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Modal: Paste Structure -->
+  <div class="modal-backdrop hidden" id="paste-modal">
+    <div class="modal-card glass">
+      <div class="modal-header">
+        <h3>Paste Ligand Coordinates (.mol2 / .sdf / .pdb)</h3>
+        <button class="modal-close" data-close="paste-modal">×</button>
+      </div>
+      <textarea id="paste-textarea" class="mono" rows="12" placeholder="Paste TRIPOS .mol2, V2000 .sdf, or .pdb content here…"></textarea>
+      <div class="modal-footer">
+        <button class="apple-btn ghost" data-close="paste-modal">Cancel</button>
+        <button class="apple-btn primary" id="btn-run-paste">Parameterize</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Load Official CHARMM36 RTF/PRM -->
+  <div class="modal-backdrop hidden" id="ff-modal">
+    <div class="modal-card glass">
+      <div class="modal-header">
+        <h3>Load Official CHARMM36 CGenFF Toppar</h3>
+        <button class="modal-close" data-close="ff-modal">×</button>
+      </div>
+      <p class="modal-desc">
+        Download the public MacKerell Lab CHARMM36 toppar (<code>top_all36_cgenff.rtf</code> &amp; <code>par_all36_cgenff.prm</code>) automatically into your local cache, or pick local files below.
+        Kekulé will re-fit the sparse least-squares BCI charge matrix across all 500+ residues and index all 29,000+ dihedrals in milliseconds.
+      </p>
+      <button class="apple-btn primary full-width" id="btn-fetch-official">
+        Download &amp; Load Official Public CHARMM36 Toppar
+      </button>
+      <div class="file-pickers">
+        <label class="picker-row">
+          <span>top_all36_cgenff.rtf</span>
+          <input type="file" id="rtf-file-input" accept=".rtf,.str,.txt" />
+        </label>
+        <label class="picker-row">
+          <span>par_all36_cgenff.prm</span>
+          <input type="file" id="prm-file-input" accept=".prm,.str,.txt" />
+        </label>
+      </div>
+      <div class="modal-footer">
+        <button class="apple-btn ghost" data-close="ff-modal">Cancel</button>
+        <button class="apple-btn primary" id="btn-apply-ff">Load &amp; Refit BCI</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
