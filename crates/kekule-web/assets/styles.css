@@ -1359,6 +1359,49 @@ html[data-theme="light"] .bonded-card.selected {
   color: var(--green);
 }
 
+.refine-outputs-box {
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.refine-outputs-title {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.refine-outputs-title strong {
+  color: var(--green);
+}
+
+.refine-dl-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.export-refined-banner {
+  border-radius: 10px;
+  padding: 7px 10px;
+  background: rgba(48, 209, 88, 0.14);
+  border: 1px solid rgba(48, 209, 88, 0.42);
+  color: var(--green);
+  font-size: 11px;
+  font-weight: 550;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
 .lig-badges {
   display: flex;
   align-items: center;

@@ -306,7 +306,8 @@ async fn refine_fit_handler(Json(req): Json<RefineFitRequest>) -> Response {
         }
     };
     match kekule_core::refine::fit_fourier_torsion(&res.molecule, &res.bonded, &dih, &pts) {
-        Ok(report) => {
+        Ok(mut report) => {
+            report.raw_scan_log = Some(req.scan_text);
             kekule_core::refine::apply_refined_dihedral(
                 &mut res,
                 &dih.types,

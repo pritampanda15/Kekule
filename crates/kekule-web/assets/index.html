@@ -242,6 +242,7 @@
               <button class="ui-btn primary sm" id="btn-dl-zip" title="Download all 7 forcefield files in one .zip archive">ZIP All</button>
             </div>
           </div>
+          <div class="export-refined-banner hidden" id="export-refined-banner"></div>
           <pre class="code-viewer mono" id="code-viewer"></pre>
         </div>
       </aside>
@@ -335,6 +336,21 @@
         </div>
         <canvas id="refine-chart" width="520" height="150"></canvas>
         <div class="mono refine-terms" id="refine-terms-label">—</div>
+        <div class="refine-outputs-box" id="refine-outputs-box">
+          <div class="refine-outputs-title">
+            <span>Patched topologies synced to <strong>Exports</strong> — download right here:</span>
+            <button class="ui-btn subtle sm" id="btn-refine-open-exports">View in Exports →</button>
+          </div>
+          <div class="refine-dl-row">
+            <button class="ui-btn primary sm" id="btn-refine-dl-zip">Download Refined ZIP</button>
+            <button class="ui-btn subtle sm" data-refine-fmt="charmm_str" data-refine-ext="str">.str</button>
+            <button class="ui-btn subtle sm" data-refine-fmt="gromacs_itp" data-refine-ext="itp">.itp</button>
+            <button class="ui-btn subtle sm" data-refine-fmt="gromacs_prm" data-refine-ext="prm">.prm</button>
+            <button class="ui-btn subtle sm" data-refine-fmt="openmm_xml" data-refine-ext="xml">.xml</button>
+            <button class="ui-btn subtle sm" id="btn-refine-dl-csv">Fit CSV</button>
+            <button class="ui-btn subtle sm hidden" id="btn-refine-dl-scan">xtbscan.log</button>
+          </div>
+        </div>
       </div>
 
       <div class="modal-footer">

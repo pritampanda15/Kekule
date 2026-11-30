@@ -41,6 +41,8 @@ pub struct TorsionRefinementReport {
     pub rmse_before_kcal: f64,
     pub rmse_after_kcal: f64,
     pub curve: Vec<FittedCurvePoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_scan_log: Option<String>,
 }
 
 /// Parse QM torsion scan output from:
@@ -616,6 +618,7 @@ pub fn fit_fourier_torsion(
         rmse_before_kcal: (sq_before / w_sum).sqrt(),
         rmse_after_kcal: (sq_after / w_sum).sqrt(),
         curve,
+        raw_scan_log: None,
     })
 }
 
@@ -786,7 +789,9 @@ pub fn run_local_xtb_refinement(
     let scan_text = scan_text?;
     let points = parse_qm_scan(&scan_text, mol, dih.atoms)?;
     let _ = dihedral_angle_deg(mol, dih.atoms[0], dih.atoms[1], dih.atoms[2], dih.atoms[3]);
-    fit_fourier_torsion(mol, bonded, dih, &points)
+    let mut report = fit_fourier_torsion(mol, bonded, dih, &points)?;
+    report.raw_scan_log = Some(scan_text);
+    Ok(report)
 }
 
 #[cfg(not(target_arch = "wasm32"))]

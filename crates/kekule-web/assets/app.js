@@ -75,6 +75,7 @@ const state = {
   fourierScrubFrac: null, // null = animated sweep; 0..1 = user scrub position
   xtbAvailable: false,
   refineTargetDih: null,
+  lastRefineReport: null,
 };
 
 // DOM References
@@ -392,6 +393,7 @@ async function runParameterization(content, filename) {
       renderUploadedList();
     }
 
+    state.lastRefineReport = null;
     updateSidebarMetrics(data);
     renderSmilesAndTorsionsBar(data);
     buildTimelineRibbon(data);
@@ -916,8 +918,58 @@ function renderExportCode(res) {
   const text = res.outputs[state.activeExportFmt] || '';
   document.getElementById('code-viewer').textContent = text;
   const lines = text.split('\n').length;
+  const suffix = state.lastRefineReport ? ' · QM-Refined' : '';
   document.getElementById('export-meta').textContent =
-    `${res.molecule.name}.${state.activeExportExt} · ${lines} lines`;
+    `${res.molecule.name}.${state.activeExportExt} · ${lines} lines${suffix}`;
+
+  const banner = document.getElementById('export-refined-banner');
+  if (banner) {
+    const rep = state.lastRefineReport;
+    if (rep) {
+      banner.classList.remove('hidden');
+      banner.innerHTML = `<span>QM-Refined <strong>${escapeHtml(rep.dihedral_names.join('–'))}</strong> · RMSE ${rep.rmse_before_kcal.toFixed(2)} → ${rep.rmse_after_kcal.toFixed(2)} kcal/mol</span><span class="mono">ZIP incl. CSV${rep.raw_scan_log ? ' + log' : ''}</span>`;
+    } else {
+      banner.classList.add('hidden');
+    }
+  }
+}
+
+function buildRefineCurveCsv(rep) {
+  const rows = ['angle_deg,qm_target_kcal,mm_before_kcal,mm_after_kcal'];
+  for (const p of rep.curve || []) {
+    rows.push(
+      `${p.angle_deg.toFixed(2)},${p.target_kcal.toFixed(4)},${p.mm_before_kcal.toFixed(4)},${p.mm_after_kcal.toFixed(4)}`
+    );
+  }
+  return rows.join('\n') + '\n';
+}
+
+function downloadCurrentTopologyZip() {
+  if (!state.result) return;
+  const n = state.result.molecule.name;
+  const o = state.result.outputs;
+  const entries = [
+    { name: `${n}.str`, content: o.charmm_str },
+    { name: `${n}.kekule.mol2`, content: o.cgenff_mol2 },
+    { name: `${n}.itp`, content: o.gromacs_itp },
+    { name: `${n}.prm`, content: o.gromacs_prm },
+    { name: `${n}.gro`, content: o.gromacs_gro },
+    { name: `${n}_topol.top`, content: o.gromacs_top_snippet },
+    { name: `${n}.xml`, content: o.openmm_xml },
+  ];
+  const rep = state.lastRefineReport;
+  if (rep) {
+    const tag = rep.dihedral_names.join('-');
+    entries.push(
+      { name: `${n}_qm_fit_${tag}.csv`, content: buildRefineCurveCsv(rep) },
+      { name: `${n}_qm_refinement_report.json`, content: JSON.stringify(rep, null, 2) }
+    );
+    if (rep.raw_scan_log) {
+      entries.push({ name: `${n}_${tag}_xtbscan.log`, content: rep.raw_scan_log });
+    }
+  }
+  const blob = buildZipBlob(entries);
+  downloadBlob(rep ? `${n}_kekule_qm_refined.zip` : `${n}_kekule_ff.zip`, blob);
 }
 
 // =========================================================================
@@ -2385,21 +2437,7 @@ function bindUI() {
     downloadTextFile(`${state.result.molecule.name}.${state.activeExportExt}`, text);
   });
 
-  document.getElementById('btn-dl-zip')?.addEventListener('click', () => {
-    if (!state.result) return;
-    const n = state.result.molecule.name;
-    const o = state.result.outputs;
-    const blob = buildZipBlob([
-      { name: `${n}.str`, content: o.charmm_str },
-      { name: `${n}.kekule.mol2`, content: o.cgenff_mol2 },
-      { name: `${n}.itp`, content: o.gromacs_itp },
-      { name: `${n}.prm`, content: o.gromacs_prm },
-      { name: `${n}.gro`, content: o.gromacs_gro },
-      { name: `${n}_topol.top`, content: o.gromacs_top_snippet },
-      { name: `${n}.xml`, content: o.openmm_xml },
-    ]);
-    downloadBlob(`${n}_kekule_ff.zip`, blob);
-  });
+  document.getElementById('btn-dl-zip')?.addEventListener('click', downloadCurrentTopologyZip);
 
   // Copy generated SMILES
   document.getElementById('btn-copy-smiles')?.addEventListener('click', async (e) => {
@@ -2605,6 +2643,44 @@ function bindUI() {
   });
   document.getElementById('btn-run-refine-fit')?.addEventListener('click', runRefineFromText);
   document.getElementById('btn-run-xtb-live')?.addEventListener('click', runRefineLiveXtb);
+
+  // Direct output download buttons inside QM Torsion Refiner modal
+  document.getElementById('btn-refine-dl-zip')?.addEventListener('click', downloadCurrentTopologyZip);
+  document.querySelectorAll('[data-refine-fmt]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (!state.result) return;
+      const fmt = btn.dataset.refineFmt;
+      const ext = btn.dataset.refineExt;
+      const text = state.result.outputs[fmt] || '';
+      downloadTextFile(`${state.result.molecule.name}_refined.${ext}`, text);
+    });
+  });
+  document.getElementById('btn-refine-dl-csv')?.addEventListener('click', () => {
+    if (!state.result || !state.lastRefineReport) return;
+    const tag = state.lastRefineReport.dihedral_names.join('-');
+    downloadTextFile(
+      `${state.result.molecule.name}_qm_fit_${tag}.csv`,
+      buildRefineCurveCsv(state.lastRefineReport)
+    );
+  });
+  document.getElementById('btn-refine-dl-scan')?.addEventListener('click', () => {
+    if (!state.result || !state.lastRefineReport?.raw_scan_log) return;
+    const tag = state.lastRefineReport.dihedral_names.join('-');
+    downloadTextFile(
+      `${state.result.molecule.name}_${tag}_xtbscan.log`,
+      state.lastRefineReport.raw_scan_log
+    );
+  });
+  document.getElementById('btn-refine-open-exports')?.addEventListener('click', () => {
+    document.getElementById('refine-modal').classList.add('hidden');
+    document.querySelectorAll('#inspector-tabs .seg-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.tab === 'outputs');
+    });
+    document.querySelectorAll('.tab-panel').forEach((p) => {
+      p.classList.toggle('active', p.id === 'tab-outputs');
+    });
+    renderExportCode(state.result);
+  });
 }
 
 function openRefineModal(dih) {
@@ -2619,6 +2695,7 @@ function openRefineModal(dih) {
 function applyRefinedPayload(payload) {
   const { report, updated_result } = payload;
   state.result = updated_result;
+  state.lastRefineReport = report;
 
   // Update sidebar max-penalty badge if an uploaded molecule is active
   const activeUpload = state.uploaded.find((u) => u.id === state.activeExampleId);
@@ -2659,6 +2736,10 @@ function applyRefinedPayload(payload) {
     report.fitted_terms.map((t) => `n=${t.n}: k=${t.kchi.toFixed(3)}, δ=${t.delta.toFixed(0)}°`).join('  |  ');
   document.getElementById('refine-target-label').textContent =
     `${report.dihedral_names.join('–')}  ·  ${report.dihedral_types.join('–')}  (QM-FITTED · penalty 0.0)`;
+  const dlScanBtn = document.getElementById('btn-refine-dl-scan');
+  if (dlScanBtn) {
+    dlScanBtn.classList.toggle('hidden', !report.raw_scan_log);
+  }
   drawRefineChart(report.curve);
 }
 

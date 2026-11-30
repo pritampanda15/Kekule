@@ -350,13 +350,16 @@ fn run_refine_command(
         }
     }
 
+    let mut reports: Vec<kekule_core::refine::TorsionRefinementReport> = Vec::new();
     if let Some(scan_path) = &cli.scan_file {
         let scan_text = fs::read_to_string(scan_path)?;
         let dih = &targets[0];
         let pts = kekule_core::refine::parse_qm_scan(&scan_text, &res.molecule, dih.atoms)?;
-        let report = kekule_core::refine::fit_fourier_torsion(&res.molecule, &res.bonded, dih, &pts)?;
+        let mut report = kekule_core::refine::fit_fourier_torsion(&res.molecule, &res.bonded, dih, &pts)?;
+        report.raw_scan_log = Some(scan_text);
         print_refinement_report(&report);
-        kekule_core::refine::apply_refined_dihedral(&mut res, &dih.types, report.fitted_terms);
+        kekule_core::refine::apply_refined_dihedral(&mut res, &dih.types, report.fitted_terms.clone());
+        reports.push(report);
     } else {
         for (idx, dih) in targets.iter().enumerate() {
             println!(
@@ -377,7 +380,8 @@ fn run_refine_command(
                 cli.steps,
             )?;
             print_refinement_report(&report);
-            kekule_core::refine::apply_refined_dihedral(&mut res, &dih.types, report.fitted_terms);
+            kekule_core::refine::apply_refined_dihedral(&mut res, &dih.types, report.fitted_terms.clone());
+            reports.push(report);
         }
     }
 
@@ -390,8 +394,26 @@ fn run_refine_command(
     fs::write(cli.out_dir.join(format!("{}.gro", stem)), &res.outputs.gromacs_gro)?;
     fs::write(cli.out_dir.join(format!("{}_topol.top", stem)), &res.outputs.gromacs_top_snippet)?;
     fs::write(cli.out_dir.join(format!("{}.xml", stem)), &res.outputs.openmm_xml)?;
+    for (idx, rep) in reports.iter().enumerate() {
+        let tag = format!("qm_torsion_{}_{}", idx + 1, rep.dihedral_names.join("-"));
+        let mut csv = String::from("angle_deg,qm_target_kcal,mm_before_kcal,mm_after_kcal\n");
+        for p in &rep.curve {
+            csv.push_str(&format!(
+                "{:.2},{:.4},{:.4},{:.4}\n",
+                p.angle_deg, p.target_kcal, p.mm_before_kcal, p.mm_after_kcal
+            ));
+        }
+        fs::write(cli.out_dir.join(format!("{}_fit_curve.csv", tag)), csv)?;
+        if let Some(raw) = &rep.raw_scan_log {
+            fs::write(cli.out_dir.join(format!("{}_xtbscan.log", tag)), raw)?;
+        }
+    }
+    fs::write(
+        cli.out_dir.join(format!("{}_qm_refinement_report.json", stem)),
+        serde_json::to_string_pretty(&reports)?,
+    )?;
     println!(
-        "\nRefined max param penalty: {:.1} | Exact: {:.1}% -> wrote refined files to {}",
+        "\nRefined max param penalty: {:.1} | Exact: {:.1}% -> wrote refined topologies, fit CSV, report JSON & scan log to {}",
         res.bonded.max_param_penalty,
         res.bonded.exact_match_ratio * 100.0,
         cli.out_dir.display()

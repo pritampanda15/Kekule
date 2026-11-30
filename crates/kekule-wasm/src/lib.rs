@@ -96,8 +96,9 @@ impl KekuleWasm {
             .ok_or_else(|| JsValue::from_str("Target dihedral not found"))?;
         let pts = kekule_core::refine::parse_qm_scan(scan_text, &res.molecule, dih.atoms)
             .map_err(|e| JsValue::from_str(&e))?;
-        let report = kekule_core::refine::fit_fourier_torsion(&res.molecule, &res.bonded, &dih, &pts)
+        let mut report = kekule_core::refine::fit_fourier_torsion(&res.molecule, &res.bonded, &dih, &pts)
             .map_err(|e| JsValue::from_str(&e))?;
+        report.raw_scan_log = Some(scan_text.to_string());
         kekule_core::refine::apply_refined_dihedral(
             &mut res,
             &dih.types,
