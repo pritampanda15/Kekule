@@ -382,10 +382,13 @@ async function runParameterization(content, filename) {
     state.panX = 0;
     state.panY = 0;
 
-    // Stamp live max penalty badge onto matching uploaded sidebar item
+    // Stamp live max penalty badge & formula onto matching uploaded sidebar item
     const activeUpload = state.uploaded.find((u) => u.id === state.activeExampleId);
     if (activeUpload) {
       activeUpload.maxPenalty = Math.max(data.charges.max_charge_penalty, data.bonded.max_param_penalty);
+      if (data.descriptors?.formula) {
+        activeUpload.formula = data.descriptors.formula;
+      }
       renderUploadedList();
     }
 

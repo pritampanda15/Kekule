@@ -813,7 +813,11 @@ pub fn sanitize_molecule(mol: &mut Molecule) {
     }
 
     mol.total_formal_charge = mol.atoms.iter().map(|a| a.formal_charge as i32).sum();
-    mol.compute_vis_projection();
+    // SMILES parser computes its own crossing-free 2D diagram coordinates (`vis_x, vis_y`)
+    // separately from 3D coordinates (`x, y, z`), so do not overwrite them with 3D PCA!
+    if mol.format != InputFormat::Smiles {
+        mol.compute_vis_projection();
+    }
 }
 
 /// Automatically perceive and place explicit hydrogens on heavy-atom-only inputs
