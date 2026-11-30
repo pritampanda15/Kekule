@@ -24,6 +24,7 @@ kSEBO1.zip
 *.zip
 *.tgz
 kekule_out/
+kekule_refined/
 cgenff_out/
 out_*/
 .kekule-cache/

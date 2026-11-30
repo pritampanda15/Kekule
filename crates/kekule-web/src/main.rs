@@ -39,10 +39,15 @@ struct Cli {
     /// Optional path to official CHARMM36 par_all36_cgenff.prm
     #[arg(long)]
     prm: Option<PathBuf>,
+
+    /// Directory where Refine QM runs automatically save patched topologies, fit CSV, JSON report, and xtbscan.log
+    #[arg(long, default_value = "kekule_refined")]
+    refine_dir: PathBuf,
 }
 
 struct AppState {
     engine: RwLock<KekuleEngine>,
+    refine_dir: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -84,6 +89,8 @@ struct RefineXtbRequest {
 struct RefineResponse {
     report: kekule_core::refine::TorsionRefinementReport,
     updated_result: kekule_core::ParameterizationResult,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    saved_dir: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -116,6 +123,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let stats = engine.forcefield.stats();
     let state = Arc::new(AppState {
         engine: RwLock::new(engine),
+        refine_dir: cli.refine_dir,
     });
 
     let app = Router::new()
@@ -282,7 +290,10 @@ async fn capabilities_handler() -> impl IntoResponse {
     })
 }
 
-async fn refine_fit_handler(Json(req): Json<RefineFitRequest>) -> Response {
+async fn refine_fit_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<RefineFitRequest>,
+) -> Response {
     let mut res = req.result;
     let Some(dih) = res
         .bonded
@@ -313,9 +324,11 @@ async fn refine_fit_handler(Json(req): Json<RefineFitRequest>) -> Response {
                 &dih.types,
                 report.fitted_terms.clone(),
             );
+            let saved_dir = save_refined_bundle_to_disk(&state.refine_dir, &res, &report);
             Json(RefineResponse {
                 report,
                 updated_result: res,
+                saved_dir,
             })
             .into_response()
         }
@@ -323,7 +336,10 @@ async fn refine_fit_handler(Json(req): Json<RefineFitRequest>) -> Response {
     }
 }
 
-async fn refine_xtb_handler(Json(req): Json<RefineXtbRequest>) -> Response {
+async fn refine_xtb_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<RefineXtbRequest>,
+) -> Response {
     let mut res = req.result;
     let Some(dih) = res
         .bonded
@@ -357,9 +373,11 @@ async fn refine_xtb_handler(Json(req): Json<RefineXtbRequest>) -> Response {
                 &dih.types,
                 report.fitted_terms.clone(),
             );
+            let saved_dir = save_refined_bundle_to_disk(&state.refine_dir, &res, &report);
             Json(RefineResponse {
                 report,
                 updated_result: res,
+                saved_dir,
             })
             .into_response()
         }
@@ -372,4 +390,67 @@ async fn refine_xtb_handler(Json(req): Json<RefineXtbRequest>) -> Response {
         )
             .into_response(),
     }
+}
+
+fn sanitize_path_token(raw: &str) -> String {
+    let s: String = raw
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    let trimmed = s.trim_matches('_');
+    if trimmed.is_empty() {
+        "ligand".into()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn save_refined_bundle_to_disk(
+    base_dir: &std::path::Path,
+    res: &kekule_core::ParameterizationResult,
+    report: &kekule_core::refine::TorsionRefinementReport,
+) -> Option<String> {
+    let stem = sanitize_path_token(&res.molecule.name);
+    let dih_tag = sanitize_path_token(&report.dihedral_names.join("-"));
+    let out_dir = base_dir.join(format!("{}_{}", stem, dih_tag));
+    if fs::create_dir_all(&out_dir).is_err() {
+        return None;
+    }
+
+    let _ = fs::write(out_dir.join(format!("{}.str", stem)), &res.outputs.charmm_str);
+    let _ = fs::write(
+        out_dir.join(format!("{}.kekule.mol2", stem)),
+        &res.outputs.cgenff_mol2,
+    );
+    let _ = fs::write(out_dir.join(format!("{}.itp", stem)), &res.outputs.gromacs_itp);
+    let _ = fs::write(out_dir.join(format!("{}.prm", stem)), &res.outputs.gromacs_prm);
+    let _ = fs::write(out_dir.join(format!("{}.gro", stem)), &res.outputs.gromacs_gro);
+    let _ = fs::write(
+        out_dir.join(format!("{}_topol.top", stem)),
+        &res.outputs.gromacs_top_snippet,
+    );
+    let _ = fs::write(out_dir.join(format!("{}.xml", stem)), &res.outputs.openmm_xml);
+
+    let mut csv = String::from("angle_deg,qm_target_kcal,mm_before_kcal,mm_after_kcal\n");
+    for p in &report.curve {
+        csv.push_str(&format!(
+            "{:.2},{:.4},{:.4},{:.4}\n",
+            p.angle_deg, p.target_kcal, p.mm_before_kcal, p.mm_after_kcal
+        ));
+    }
+    let _ = fs::write(out_dir.join(format!("{}_qm_fit_{}.csv", stem, dih_tag)), csv);
+    if let Ok(rep_json) = serde_json::to_string_pretty(report) {
+        let _ = fs::write(
+            out_dir.join(format!("{}_qm_refinement_report.json", stem)),
+            rep_json,
+        );
+    }
+    if let Some(raw) = &report.raw_scan_log {
+        let _ = fs::write(out_dir.join(format!("{}_{}_xtbscan.log", stem, dih_tag)), raw);
+    }
+
+    let abs = fs::canonicalize(&out_dir).unwrap_or(out_dir);
+    let abs_str = abs.display().to_string();
+    println!("Saved QM-refined outputs -> {}", abs_str);
+    Some(abs_str)
 }

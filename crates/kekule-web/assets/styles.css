@@ -1368,6 +1368,35 @@ html[data-theme="light"] .bonded-card.selected {
   gap: 7px;
 }
 
+.refine-saved-dir-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 9px;
+  border-radius: 9px;
+  background: rgba(48, 209, 88, 0.12);
+  border: 1px solid rgba(48, 209, 88, 0.35);
+  font-size: 11px;
+}
+
+.refine-dir-label {
+  color: var(--green);
+  font-weight: 650;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.refine-dir-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  font-size: 10.5px;
+  user-select: all;
+}
+
 .refine-outputs-title {
   display: flex;
   justify-content: space-between;

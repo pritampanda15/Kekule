@@ -658,6 +658,13 @@ pub fn apply_refined_dihedral(
         if k == target_key {
             md.terms = fitted_terms.clone();
             md.penalty = 0.0;
+            md.exact = true;
+            md.source_types = Some([
+                "QM-FITTED".into(),
+                "FOURIER".into(),
+                "REFINED".into(),
+                "0.0".into(),
+            ]);
             found_missing = true;
         }
     }

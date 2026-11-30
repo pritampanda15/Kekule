@@ -76,6 +76,7 @@ const state = {
   xtbAvailable: false,
   refineTargetDih: null,
   lastRefineReport: null,
+  lastRefineSavedDir: null,
 };
 
 // DOM References
@@ -394,6 +395,7 @@ async function runParameterization(content, filename) {
     }
 
     state.lastRefineReport = null;
+    state.lastRefineSavedDir = null;
     updateSidebarMetrics(data);
     renderSmilesAndTorsionsBar(data);
     buildTimelineRibbon(data);
@@ -927,7 +929,10 @@ function renderExportCode(res) {
     const rep = state.lastRefineReport;
     if (rep) {
       banner.classList.remove('hidden');
-      banner.innerHTML = `<span>QM-Refined <strong>${escapeHtml(rep.dihedral_names.join('–'))}</strong> · RMSE ${rep.rmse_before_kcal.toFixed(2)} → ${rep.rmse_after_kcal.toFixed(2)} kcal/mol</span><span class="mono">ZIP incl. CSV${rep.raw_scan_log ? ' + log' : ''}</span>`;
+      const dirHint = state.lastRefineSavedDir
+        ? `<div class="mono" style="font-size:10px;opacity:0.88;margin-top:2px;word-break:break-all">Saved: ${escapeHtml(state.lastRefineSavedDir)}</div>`
+        : '';
+      banner.innerHTML = `<div><div>QM-Refined <strong>${escapeHtml(rep.dihedral_names.join('–'))}</strong> · RMSE ${rep.rmse_before_kcal.toFixed(2)} → ${rep.rmse_after_kcal.toFixed(2)} kcal/mol</div>${dirHint}</div><span class="mono" style="flex-shrink:0">ZIP incl. CSV${rep.raw_scan_log ? ' + log' : ''}</span>`;
     } else {
       banner.classList.add('hidden');
     }
@@ -2671,6 +2676,13 @@ function bindUI() {
       state.lastRefineReport.raw_scan_log
     );
   });
+  document.getElementById('btn-copy-saved-dir')?.addEventListener('click', async (e) => {
+    if (!state.lastRefineSavedDir) return;
+    await navigator.clipboard.writeText(state.lastRefineSavedDir);
+    const btn = e.currentTarget;
+    btn.textContent = 'Copied!';
+    setTimeout(() => { btn.textContent = 'Copy Path'; }, 1200);
+  });
   document.getElementById('btn-refine-open-exports')?.addEventListener('click', () => {
     document.getElementById('refine-modal').classList.add('hidden');
     document.querySelectorAll('#inspector-tabs .seg-btn').forEach((b) => {
@@ -2688,14 +2700,35 @@ function openRefineModal(dih) {
   document.getElementById('refine-target-label').textContent =
     `${dih.atom_names.join('–')}  ·  ${dih.types.join('–')}  (current penalty: ${dih.penalty.toFixed(1)})`;
   document.getElementById('refine-xtb-row').classList.toggle('hidden', !(state.runtimeMode === 'api' && state.xtbAvailable));
+  document.getElementById('refine-scan-text').value = '';
+  document.getElementById('refine-saved-dir-row')?.classList.add('hidden');
   document.getElementById('refine-plot-wrap').classList.add('hidden');
   document.getElementById('refine-modal').classList.remove('hidden');
 }
 
 function applyRefinedPayload(payload) {
-  const { report, updated_result } = payload;
+  const { report, updated_result, saved_dir } = payload;
   state.result = updated_result;
   state.lastRefineReport = report;
+  state.lastRefineSavedDir = saved_dir || null;
+
+  // Auto-fill the QM scan output textarea so users immediately see the xtbscan.log / scan data without manually importing it
+  if (report.raw_scan_log) {
+    const scanBox = document.getElementById('refine-scan-text');
+    if (scanBox) {
+      scanBox.value = report.raw_scan_log;
+      scanBox.scrollTop = 0;
+    }
+  }
+
+  // Refresh Stage 7 line-count summary so the canvas toast reflects patched outputs
+  if (updated_result.stages && updated_result.stages.length >= 7) {
+    const strLines = (updated_result.outputs.charmm_str || '').split('\n').length;
+    const itpLines = (updated_result.outputs.gromacs_itp || '').split('\n').length;
+    const xmlLines = (updated_result.outputs.openmm_xml || '').split('\n').length;
+    updated_result.stages[6].detail =
+      `CHARMM .str: ${strLines} lines · GROMACS .itp (funct 5 UB + funct 9 + vsites2): ${itpLines} lines · OpenMM .xml: ${xmlLines} lines (QM-refined)`;
+  }
 
   // Update sidebar max-penalty badge if an uploaded molecule is active
   const activeUpload = state.uploaded.find((u) => u.id === state.activeExampleId);
@@ -2739,6 +2772,17 @@ function applyRefinedPayload(payload) {
   const dlScanBtn = document.getElementById('btn-refine-dl-scan');
   if (dlScanBtn) {
     dlScanBtn.classList.toggle('hidden', !report.raw_scan_log);
+  }
+  const savedDirRow = document.getElementById('refine-saved-dir-row');
+  const savedDirPath = document.getElementById('refine-saved-dir-path');
+  if (savedDirRow && savedDirPath) {
+    if (saved_dir) {
+      savedDirPath.textContent = saved_dir;
+      savedDirPath.title = saved_dir;
+      savedDirRow.classList.remove('hidden');
+    } else {
+      savedDirRow.classList.add('hidden');
+    }
   }
   drawRefineChart(report.curve);
 }
