@@ -73,6 +73,8 @@ const state = {
   highlightedDihedral: null,
   selectedBonded: null, // { kind, key, atoms, label, detail, penalty, obj }
   fourierScrubFrac: null, // null = animated sweep; 0..1 = user scrub position
+  xtbAvailable: false,
+  refineTargetDih: null,
 };
 
 // DOM References
@@ -99,6 +101,13 @@ async function initRuntime() {
     const ct = probe.headers.get('content-type') || '';
     if (probe.ok && ct.includes('application/json')) {
       state.runtimeMode = 'api';
+      try {
+        const capRes = await fetch('./api/capabilities');
+        if (capRes.ok) {
+          const caps = await capRes.json();
+          state.xtbAvailable = Boolean(caps.xtb_available);
+        }
+      } catch (_) {}
       return;
     }
   } catch (_) {}
@@ -508,8 +517,36 @@ function renderAtomsTable(res) {
   if (warnEl) {
     const warns = desc?.warnings || [];
     if (warns.length > 0) {
-      warnEl.innerHTML = warns.map((w) => `<div>⚠ ${escapeHtml(w)}</div>`).join('');
+      let html = warns.map((w) => `<div>⚠ ${escapeHtml(w)}</div>`).join('');
+      const topHighDih = [...(res.bonded?.dihedrals || [])]
+        .sort((a, b) => b.penalty - a.penalty)
+        .find((d) => d.penalty > 50);
+      if (topHighDih) {
+        const inRing = res.molecule.bonds.some(
+          (b) =>
+            b.in_ring &&
+            ((b.a === topHighDih.atoms[1] && b.b === topHighDih.atoms[2]) ||
+              (b.a === topHighDih.atoms[2] && b.b === topHighDih.atoms[1]))
+        );
+        html += `<div style="color:var(--text-secondary)">Top offending dihedral: <strong class="mono">${topHighDih.atom_names.join('–')}</strong> (${inRing ? 'rigid ring' : 'rotatable bond — critical for MD'}).</div>`;
+        html += `<button class="ui-btn primary sm advisor-cta" id="btn-advisor-refine">Inspect &amp; Refine Top Dihedral →</button>`;
+      }
+      warnEl.innerHTML = html;
       warnEl.classList.remove('hidden');
+      warnEl.querySelector('#btn-advisor-refine')?.addEventListener('click', () => {
+        if (!topHighDih) return;
+        const liveAng = computeDihedralAngleDeg(res.molecule, topHighDih.atoms);
+        setSelectedBonded({
+          kind: 'dihedral',
+          key: `dih:${topHighDih.atoms.join('-')}`,
+          atoms: topHighDih.atoms,
+          label: `φ = ${liveAng >= 0 ? '+' : ''}${liveAng.toFixed(1)}°`,
+          detail: `${topHighDih.atom_names.join('–')} (${topHighDih.types.join('–')})`,
+          penalty: topHighDih.penalty,
+          dihedralObj: topHighDih,
+        });
+        openRefineModal(topHighDih);
+      });
     } else {
       warnEl.classList.add('hidden');
       warnEl.innerHTML = '';
@@ -684,10 +721,16 @@ function renderBondedList(res) {
         <div class="bc-atoms">${escapeHtml(tor.role)} · ${tor.types.join('–')}</div>
         <div class="bc-vals">Angle = ${tor.angle_deg >= 0 ? '+' : ''}${tor.angle_deg.toFixed(1)}° · Barrier ΔE = ${tor.barrier_kcal.toFixed(2)} kcal/mol</div>
         <div class="bc-actions">
+          <button class="qm-btn refine" data-qm="refine">Refine QM</button>
           <button class="qm-btn ${warnClass}" data-qm="orca">ORCA Scan</button>
           <button class="qm-btn ${warnClass}" data-qm="xtb">xTB Scan</button>
         </div>
       `;
+      card.querySelector('[data-qm="refine"]').addEventListener('click', (e) => {
+        e.stopPropagation();
+        const dihObj = findDihedralForAtoms(res, tor.atoms);
+        if (dihObj) openRefineModal(dihObj);
+      });
       card.querySelector('[data-qm="orca"]').addEventListener('click', (e) => {
         e.stopPropagation();
         exportQmScan(tor.atoms, tor.types, 'orca');
@@ -730,10 +773,15 @@ function renderBondedList(res) {
         <div class="bc-vals">${termsStr}</div>
         ${d.source_types ? `<div class="bc-analog">Analog ← ${d.source_types.join('–')}</div>` : ''}
         <div class="bc-actions">
+          <button class="qm-btn refine" data-qm="refine">Refine QM</button>
           <button class="qm-btn ${warnClass}" data-qm="orca">ORCA Scan</button>
           <button class="qm-btn ${warnClass}" data-qm="xtb">xTB Scan</button>
         </div>
       `;
+      card.querySelector('[data-qm="refine"]').addEventListener('click', (e) => {
+        e.stopPropagation();
+        openRefineModal(d);
+      });
       card.querySelector('[data-qm="orca"]').addEventListener('click', (e) => {
         e.stopPropagation();
         exportQmScan(d.atoms, d.types, 'orca');
@@ -2531,6 +2579,212 @@ function bindUI() {
       }
     }
   });
+
+  // QM Torsion Refiner Modal handlers
+  const refineFileInput = document.getElementById('refine-file-input');
+  document.getElementById('btn-refine-browse')?.addEventListener('click', () => refineFileInput?.click());
+  refineFileInput?.addEventListener('change', async () => {
+    const f = refineFileInput.files[0];
+    if (f) {
+      document.getElementById('refine-scan-text').value = await f.text();
+      refineFileInput.value = '';
+    }
+  });
+  document.getElementById('btn-refine-demo')?.addEventListener('click', () => {
+    // Realistic 18-point asymmetric barrier scan (deg, kcal/mol) for instant preview
+    const rows = [];
+    for (let deg = -180; deg < 180; deg += 20) {
+      const r = (deg * Math.PI) / 180;
+      const e = 2.4 * (1 - Math.cos(2 * r)) + 0.85 * (1 + Math.cos(r)) + 0.35 * (1 + Math.cos(3 * r));
+      rows.push(`${deg.toFixed(1)}  ${e.toFixed(4)}`);
+    }
+    document.getElementById('refine-scan-text').value = rows.join('\n');
+  });
+  document.getElementById('btn-run-refine-fit')?.addEventListener('click', runRefineFromText);
+  document.getElementById('btn-run-xtb-live')?.addEventListener('click', runRefineLiveXtb);
+}
+
+function openRefineModal(dih) {
+  state.refineTargetDih = dih;
+  document.getElementById('refine-target-label').textContent =
+    `${dih.atom_names.join('–')}  ·  ${dih.types.join('–')}  (current penalty: ${dih.penalty.toFixed(1)})`;
+  document.getElementById('refine-xtb-row').classList.toggle('hidden', !(state.runtimeMode === 'api' && state.xtbAvailable));
+  document.getElementById('refine-plot-wrap').classList.add('hidden');
+  document.getElementById('refine-modal').classList.remove('hidden');
+}
+
+function applyRefinedPayload(payload) {
+  const { report, updated_result } = payload;
+  state.result = updated_result;
+
+  // Update sidebar max-penalty badge if an uploaded molecule is active
+  const activeUpload = state.uploaded.find((u) => u.id === state.activeExampleId);
+  if (activeUpload) {
+    activeUpload.maxPenalty = Math.max(
+      updated_result.charges.max_charge_penalty,
+      updated_result.bonded.max_param_penalty
+    );
+    renderUploadedList();
+  }
+
+  // Keep the refined dihedral highlighted in Fourier HUD
+  const refreshedDih = updated_result.bonded.dihedrals.find(
+    (d) =>
+      d.atoms[0] === report.dihedral_atoms[0] &&
+      d.atoms[1] === report.dihedral_atoms[1] &&
+      d.atoms[2] === report.dihedral_atoms[2] &&
+      d.atoms[3] === report.dihedral_atoms[3]
+  );
+  if (refreshedDih) {
+    state.highlightedDihedral = refreshedDih;
+    state.refineTargetDih = refreshedDih;
+  }
+
+  updateSidebarMetrics(updated_result);
+  renderSmilesAndTorsionsBar(updated_result);
+  renderAtomsTable(updated_result);
+  renderBondedList(updated_result);
+  renderExportCode(updated_result);
+  syncStageHUD();
+
+  // Render QM vs Before vs Fitted chart inside the modal
+  document.getElementById('refine-plot-wrap').classList.remove('hidden');
+  document.getElementById('refine-rmse-label').textContent =
+    `RMSE: ${report.rmse_before_kcal.toFixed(2)} → ${report.rmse_after_kcal.toFixed(2)} kcal/mol (${report.scan_points_used} pts · penalty → 0.0)`;
+  document.getElementById('refine-terms-label').textContent =
+    'CHARMM36 Fitted: ' +
+    report.fitted_terms.map((t) => `n=${t.n}: k=${t.kchi.toFixed(3)}, δ=${t.delta.toFixed(0)}°`).join('  |  ');
+  document.getElementById('refine-target-label').textContent =
+    `${report.dihedral_names.join('–')}  ·  ${report.dihedral_types.join('–')}  (QM-FITTED · penalty 0.0)`;
+  drawRefineChart(report.curve);
+}
+
+async function runRefineFromText() {
+  if (!state.result || !state.refineTargetDih) return;
+  const txt = document.getElementById('refine-scan-text').value.trim();
+  if (!txt) {
+    alert('Paste or browse a QM scan file (xtbscan.log, ORCA .dat, or CSV), or click Sample.');
+    return;
+  }
+  try {
+    let payload;
+    if (state.runtimeMode === 'wasm' && state.wasmEngine) {
+      const a = state.refineTargetDih.atoms;
+      const outJson = state.wasmEngine.refine_from_scan(
+        JSON.stringify(state.result),
+        a[0], a[1], a[2], a[3],
+        txt
+      );
+      payload = JSON.parse(outJson);
+    } else {
+      const res = await fetch('./api/refine/fit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          result: state.result,
+          dihedral_atoms: state.refineTargetDih.atoms,
+          scan_text: txt,
+        }),
+      });
+      payload = await res.json();
+      if (!res.ok) {
+        alert(payload.error || 'Torsion fit failed');
+        return;
+      }
+    }
+    applyRefinedPayload(payload);
+  } catch (err) {
+    alert(`Refinement failed: ${err}`);
+  }
+}
+
+async function runRefineLiveXtb(e) {
+  if (!state.result || !state.refineTargetDih) return;
+  const btn = e.currentTarget;
+  const orig = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'Running GFN2-xTB relaxed scan (18 pts)… please wait';
+  try {
+    const res = await fetch('./api/refine/xtb', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        result: state.result,
+        dihedral_atoms: state.refineTargetDih.atoms,
+        steps: 18,
+      }),
+    });
+    const payload = await res.json();
+    if (!res.ok) {
+      alert(payload.error || 'GFN2-xTB scan failed');
+      return;
+    }
+    applyRefinedPayload(payload);
+  } catch (err) {
+    alert(`GFN2-xTB scan failed: ${err}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = orig;
+  }
+}
+
+function drawRefineChart(curve) {
+  const c = document.getElementById('refine-chart');
+  if (!c || !curve || curve.length < 2) return;
+  const g = c.getContext('2d');
+  const w = c.width, h = c.height;
+  g.clearRect(0, 0, w, h);
+
+  const padL = 36, padR = 12, padT = 12, padB = 22;
+  const vals = curve.flatMap((p) => [p.target_kcal, p.mm_before_kcal, p.mm_after_kcal]);
+  const minY = Math.min(...vals);
+  const maxY = Math.max(minY + 0.5, ...vals);
+  const toX = (deg) => padL + ((deg + 180) / 360) * (w - padL - padR);
+  const toY = (v) => h - padB - ((v - minY) / (maxY - minY)) * (h - padT - padB);
+
+  // Axes
+  g.strokeStyle = 'rgba(148, 163, 184, 0.32)';
+  g.lineWidth = 1;
+  g.beginPath();
+  g.moveTo(padL, padT);
+  g.lineTo(padL, h - padB);
+  g.lineTo(w - padR, h - padB);
+  g.stroke();
+
+  g.fillStyle = 'rgba(148, 163, 184, 0.85)';
+  g.font = '10px "SF Mono", monospace';
+  g.textAlign = 'right';
+  g.fillText(`${maxY.toFixed(1)}`, padL - 5, padT + 8);
+  g.fillText(`${minY.toFixed(1)}`, padL - 5, h - padB);
+  g.textAlign = 'center';
+  for (const deg of [-180, -90, 0, 90, 180]) {
+    g.fillText(`${deg}°`, toX(deg), h - 6);
+  }
+
+  // MM Before (dashed gray)
+  g.save();
+  g.strokeStyle = '#94a3b8';
+  g.lineWidth = 1.8;
+  g.setLineDash([4, 4]);
+  g.beginPath();
+  curve.forEach((p, i) => (i === 0 ? g.moveTo(toX(p.angle_deg), toY(p.mm_before_kcal)) : g.lineTo(toX(p.angle_deg), toY(p.mm_before_kcal))));
+  g.stroke();
+  g.restore();
+
+  // MM After / QM-Fitted (vivid green)
+  g.strokeStyle = '#30d158';
+  g.lineWidth = 2.6;
+  g.beginPath();
+  curve.forEach((p, i) => (i === 0 ? g.moveTo(toX(p.angle_deg), toY(p.mm_after_kcal)) : g.lineTo(toX(p.angle_deg), toY(p.mm_after_kcal))));
+  g.stroke();
+
+  // QM Target dots (amber)
+  g.fillStyle = '#ff9f0a';
+  for (const p of curve) {
+    g.beginPath();
+    g.arc(toX(p.angle_deg), toY(p.target_kcal), 3.6, 0, Math.PI * 2);
+    g.fill();
+  }
 }
 
 // =========================================================================

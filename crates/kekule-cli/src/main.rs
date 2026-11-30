@@ -55,6 +55,18 @@ struct Cli {
     /// Generate ORCA & GFN2-xTB relaxed torsion-scan inputs for high-penalty (>50) or top-penalty dihedrals
     #[arg(long)]
     qm_scan: bool,
+
+    /// Penalty threshold for `kekule refine` (refines rotatable dihedrals with penalty >= threshold; default 50.0)
+    #[arg(long, default_value_t = 50.0)]
+    threshold: f64,
+
+    /// Number of relaxed scan steps for `kekule refine` (default 18 = every 20 deg)
+    #[arg(long, default_value_t = 18)]
+    steps: usize,
+
+    /// Optional pre-computed QM scan file (`xtbscan.log`, ORCA `.relaxscanact.dat`, or 2-col CSV) for `kekule refine`
+    #[arg(long)]
+    scan_file: Option<PathBuf>,
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -98,6 +110,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Err("Usage: kekule bench-sdf <file1.sdf[.gz]> [file2.sdf[.gz] ...] [--limit N] [--emit-itp]".into());
         }
         run_sdf_benchmark(&engine, &cli.extra_files, cli.limit, cli.emit_itp)?;
+        return Ok(());
+    }
+
+    if cli.input.eq_ignore_ascii_case("refine") {
+        let Some(target_path) = cli.extra_files.first() else {
+            return Err("Usage: kekule refine <ligand.sdf|mol2|pdb|smiles> [--threshold 50] [--steps 18] [--scan-file xtbscan.log] [-o out_dir]".into());
+        };
+        let target_str = target_path.to_string_lossy().to_string();
+        run_refine_command(&engine, &target_str, &cli)?;
         return Ok(());
     }
 
@@ -255,6 +276,145 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         cli.out_dir.display()
     );
     Ok(())
+}
+
+fn run_refine_command(
+    engine: &KekuleEngine,
+    target: &str,
+    cli: &Cli,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (content, filename) = if PathBuf::from(target).exists() {
+        (fs::read_to_string(target)?, Some(target.to_string()))
+    } else if let Some(ex) = builtin_examples()
+        .into_iter()
+        .find(|e| e.id.eq_ignore_ascii_case(target))
+    {
+        (ex.content.to_string(), Some(format!("{}.{}", ex.id, ex.format)))
+    } else if kekule_core::smiles::looks_like_smiles(target.trim()) {
+        (target.trim().to_string(), Some("input.smi".to_string()))
+    } else {
+        return Err(format!("Refine input '{}' not found as file, preset, or SMILES", target).into());
+    };
+
+    let mut res = engine.parameterize(&content, filename.as_deref())?;
+    println!("=== Kekulé Closed-Loop QM Torsion Refiner ===");
+    println!(
+        "Ligand: {} ({}) | Initial max param penalty: {:.1} | Exact: {:.1}%",
+        res.molecule.name,
+        res.descriptors.formula,
+        res.bonded.max_param_penalty,
+        res.bonded.exact_match_ratio * 100.0
+    );
+
+    let mut seen_keys = std::collections::HashSet::new();
+    let mut targets: Vec<kekule_core::analogy::AssignedDihedral> = Vec::new();
+    let mut sorted_dihs = res.bonded.dihedrals.clone();
+    sorted_dihs.sort_by(|a, b| b.penalty.total_cmp(&a.penalty));
+
+    for d in &sorted_dihs {
+        let is_rot = !res
+            .molecule
+            .bond_between(d.atoms[1], d.atoms[2])
+            .map(|b| b.in_ring)
+            .unwrap_or(true);
+        if !is_rot || d.penalty < cli.threshold {
+            continue;
+        }
+        let k = kekule_core::forcefield::ForceField::canonical_dihedral_key(
+            &d.types[0], &d.types[1], &d.types[2], &d.types[3],
+        );
+        if seen_keys.insert(k) {
+            targets.push(d.clone());
+        }
+    }
+    if targets.is_empty() {
+        if let Some(top) = sorted_dihs.iter().find(|d| {
+            !res.molecule
+                .bond_between(d.atoms[1], d.atoms[2])
+                .map(|b| b.in_ring)
+                .unwrap_or(true)
+        }) {
+            println!(
+                "No rotatable dihedrals >= threshold {:.1}; refining top rotatable dihedral {}-{}-{}-{} (penalty {:.1})…",
+                cli.threshold,
+                top.atom_names[0],
+                top.atom_names[1],
+                top.atom_names[2],
+                top.atom_names[3],
+                top.penalty
+            );
+            targets.push(top.clone());
+        } else {
+            println!("No rotatable non-ring dihedrals to refine.");
+            return Ok(());
+        }
+    }
+
+    if let Some(scan_path) = &cli.scan_file {
+        let scan_text = fs::read_to_string(scan_path)?;
+        let dih = &targets[0];
+        let pts = kekule_core::refine::parse_qm_scan(&scan_text, &res.molecule, dih.atoms)?;
+        let report = kekule_core::refine::fit_fourier_torsion(&res.molecule, &res.bonded, dih, &pts)?;
+        print_refinement_report(&report);
+        kekule_core::refine::apply_refined_dihedral(&mut res, &dih.types, report.fitted_terms);
+    } else {
+        for (idx, dih) in targets.iter().enumerate() {
+            println!(
+                "\n[{}/{}] Running GFN2-xTB relaxed scan ({} steps) on {}-{}-{}-{} ({})…",
+                idx + 1,
+                targets.len(),
+                cli.steps,
+                dih.atom_names[0],
+                dih.atom_names[1],
+                dih.atom_names[2],
+                dih.atom_names[3],
+                dih.types.join("-")
+            );
+            let report = kekule_core::refine::run_local_xtb_refinement(
+                &res.molecule,
+                &res.bonded,
+                dih,
+                cli.steps,
+            )?;
+            print_refinement_report(&report);
+            kekule_core::refine::apply_refined_dihedral(&mut res, &dih.types, report.fitted_terms);
+        }
+    }
+
+    fs::create_dir_all(&cli.out_dir)?;
+    let stem = res.molecule.name.clone();
+    fs::write(cli.out_dir.join(format!("{}.str", stem)), &res.outputs.charmm_str)?;
+    fs::write(cli.out_dir.join(format!("{}.kekule.mol2", stem)), &res.outputs.cgenff_mol2)?;
+    fs::write(cli.out_dir.join(format!("{}.itp", stem)), &res.outputs.gromacs_itp)?;
+    fs::write(cli.out_dir.join(format!("{}.prm", stem)), &res.outputs.gromacs_prm)?;
+    fs::write(cli.out_dir.join(format!("{}.gro", stem)), &res.outputs.gromacs_gro)?;
+    fs::write(cli.out_dir.join(format!("{}_topol.top", stem)), &res.outputs.gromacs_top_snippet)?;
+    fs::write(cli.out_dir.join(format!("{}.xml", stem)), &res.outputs.openmm_xml)?;
+    println!(
+        "\nRefined max param penalty: {:.1} | Exact: {:.1}% -> wrote refined files to {}",
+        res.bonded.max_param_penalty,
+        res.bonded.exact_match_ratio * 100.0,
+        cli.out_dir.display()
+    );
+    Ok(())
+}
+
+fn print_refinement_report(rep: &kekule_core::refine::TorsionRefinementReport) {
+    println!(
+        "  Mode: {} ({} scan points)",
+        rep.mode, rep.scan_points_used
+    );
+    println!(
+        "  RMSE: {:.3} kcal/mol (before) -> {:.3} kcal/mol (QM-fitted)",
+        rep.rmse_before_kcal, rep.rmse_after_kcal
+    );
+    let terms_str = rep
+        .fitted_terms
+        .iter()
+        .map(|t| format!("n={}: k={:.4}, δ={:.0}°", t.n, t.kchi, t.delta))
+        .collect::<Vec<_>>()
+        .join(" | ");
+    println!("  Fitted CHARMM36 terms: {}", terms_str);
 }
 
 #[derive(Default, Clone)]

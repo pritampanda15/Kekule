@@ -6,6 +6,7 @@ pub mod examples;
 pub mod forcefield;
 pub mod graph;
 pub mod qm;
+pub mod refine;
 pub mod resonance;
 pub mod rings;
 pub mod smiles;

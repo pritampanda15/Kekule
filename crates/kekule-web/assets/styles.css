@@ -1255,15 +1255,108 @@ html[data-theme="light"] .bonded-card.selected {
 
 .warnings-banner {
   border-radius: 10px;
-  padding: 7px 9px;
+  padding: 8px 10px;
   background: rgba(255, 159, 10, 0.14);
   border: 1px solid rgba(255, 159, 10, 0.42);
   color: var(--amber);
-  font-size: 10.5px;
-  line-height: 1.4;
+  font-size: 11px;
+  line-height: 1.45;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 5px;
+}
+
+.advisor-cta {
+  align-self: flex-start;
+  margin-top: 2px;
+}
+
+.qm-btn.refine {
+  background: rgba(48, 209, 88, 0.15);
+  border-color: rgba(48, 209, 88, 0.45);
+  color: var(--green);
+}
+
+.qm-btn.refine:hover {
+  background: var(--green);
+  border-color: var(--green);
+  color: #052e16;
+}
+
+.refine-modal-card {
+  width: min(610px, 94vw);
+}
+
+.refine-sub {
+  font-size: 11px;
+  color: var(--cyan);
+  margin-top: 2px;
+}
+
+.refine-import-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+#refine-scan-text {
+  width: 100%;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-inner);
+  color: var(--text);
+  padding: 9px 10px;
+  font-size: 11px;
+  resize: vertical;
+}
+
+.refine-plot-wrap {
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--code-bg);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.refine-stats-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11px;
+  color: var(--text);
+}
+
+.refine-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 10.5px;
+  color: var(--text-secondary);
+}
+
+.leg-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 2px;
+}
+.leg-dot.qm { background: #ff9f0a; }
+.leg-dot.before { background: #94a3b8; }
+.leg-dot.after { background: #30d158; }
+
+#refine-chart {
+  width: 100%;
+  height: 150px;
+  display: block;
+}
+
+.refine-terms {
+  font-size: 11px;
+  color: var(--green);
 }
 
 .lig-badges {

@@ -294,6 +294,56 @@
     </div>
   </div>
 
+  <!-- Modal: Closed-Loop QM Torsion Refiner -->
+  <div class="modal-backdrop hidden" id="refine-modal">
+    <div class="modal-card glass refine-modal-card">
+      <div class="modal-header">
+        <div>
+          <h3>QM Torsion Refiner</h3>
+          <div class="mono refine-sub" id="refine-target-label">—</div>
+        </div>
+        <button class="modal-close" data-close="refine-modal">×</button>
+      </div>
+      <p class="modal-desc">
+        Refit this dihedral to quantum mechanics using regularized CHARMM36 Fourier least squares (<code>n = 1, 2, 3, 4, 6</code>) and automatically patch <code>.str</code>, <code>.itp</code>, <code>.prm</code>, and <code>.xml</code> (penalty → <code>0.0</code>).
+      </p>
+
+      <div class="refine-live-row hidden" id="refine-xtb-row">
+        <button class="ui-btn primary full-width" id="btn-run-xtb-live">
+          Run Local GFN2-xTB Relaxed Scan (18 pts) &amp; Auto-Fit
+        </button>
+      </div>
+
+      <div class="refine-import-header">
+        <span class="section-label" style="margin:0">Or Import QM Scan Output (xtbscan.log · ORCA .dat · CSV)</span>
+        <div class="btn-group">
+          <input type="file" id="refine-file-input" accept=".log,.dat,.xyz,.csv,.txt" hidden />
+          <button class="ui-btn subtle sm" id="btn-refine-browse">Browse File</button>
+          <button class="ui-btn subtle sm" id="btn-refine-demo" title="Load a sample 18-point scan to test fitting">Sample</button>
+        </div>
+      </div>
+      <textarea id="refine-scan-text" class="mono" rows="5" placeholder="Paste xtbscan.log, ORCA .relaxscanact.dat, or two-column 'angle_deg  energy_kcal' data here…"></textarea>
+
+      <div class="refine-plot-wrap hidden" id="refine-plot-wrap">
+        <div class="refine-stats-row">
+          <span class="mono" id="refine-rmse-label">—</span>
+          <span class="refine-legend">
+            <span class="leg-dot qm"></span>QM
+            <span class="leg-dot before"></span>Before
+            <span class="leg-dot after"></span>Fitted
+          </span>
+        </div>
+        <canvas id="refine-chart" width="520" height="150"></canvas>
+        <div class="mono refine-terms" id="refine-terms-label">—</div>
+      </div>
+
+      <div class="modal-footer">
+        <button class="ui-btn ghost" data-close="refine-modal">Close</button>
+        <button class="ui-btn primary" id="btn-run-refine-fit">Fit &amp; Apply to Topology</button>
+      </div>
+    </div>
+  </div>
+
   <script type="module" src="./app.js"></script>
 </body>
 </html>

@@ -72,4 +72,41 @@ impl KekuleWasm {
         let bundle = kekule_core::qm::generate_qm_torsion_scan(&mol, [a, b, c, d], types, steps);
         serde_json::to_string(&bundle).map_err(|e| JsValue::from_str(&e.to_string()))
     }
+
+    #[wasm_bindgen]
+    #[allow(clippy::too_many_arguments)]
+    pub fn refine_from_scan(
+        &self,
+        result_json: &str,
+        a: usize,
+        b: usize,
+        c: usize,
+        d: usize,
+        scan_text: &str,
+    ) -> Result<String, JsValue> {
+        let mut res: kekule_core::ParameterizationResult = serde_json::from_str(result_json)
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let target_atoms = [a, b, c, d];
+        let dih = res
+            .bonded
+            .dihedrals
+            .iter()
+            .find(|x| x.atoms == target_atoms)
+            .cloned()
+            .ok_or_else(|| JsValue::from_str("Target dihedral not found"))?;
+        let pts = kekule_core::refine::parse_qm_scan(scan_text, &res.molecule, dih.atoms)
+            .map_err(|e| JsValue::from_str(&e))?;
+        let report = kekule_core::refine::fit_fourier_torsion(&res.molecule, &res.bonded, &dih, &pts)
+            .map_err(|e| JsValue::from_str(&e))?;
+        kekule_core::refine::apply_refined_dihedral(
+            &mut res,
+            &dih.types,
+            report.fitted_terms.clone(),
+        );
+        let payload = serde_json::json!({
+            "report": report,
+            "updated_result": res,
+        });
+        serde_json::to_string(&payload).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
 }

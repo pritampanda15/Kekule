@@ -142,6 +142,11 @@ cargo run --release --bin kekule-web
 # Parameterize any ligand file or SMILES string (+ generate ORCA & xTB torsion scans!)
 cargo run --release --bin kekule -- "CC(=O)Oc1ccccc1C(=O)O aspirin" --qm-scan --out-dir out_aspirin
 
+# Closed-loop QM torsion refinement (runs local GFN2-xTB relaxed scan OR imports xtbscan.log / ORCA .dat,
+# fits CHARMM36 Fourier terms in Rust, drops penalty to 0.0, and patches .str / .itp / .prm / .xml!)
+cargo run --release --bin kekule -- refine path/to/ligand.sdf --threshold 50 --steps 18 --out-dir out_refined
+cargo run --release --bin kekule -- refine path/to/ligand.sdf --scan-file xtbscan.log --out-dir out_refined
+
 # Run unit tests + live GROMACS grompp validation
 cargo test --workspace
 ```

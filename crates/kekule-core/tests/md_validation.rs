@@ -224,3 +224,54 @@ fn test_molecular_descriptors_and_smiles_edge_cases() {
     assert!(cyp.outputs.gromacs_itp.contains("[ pairs ]"));
     assert!(cyp.bonded.max_param_penalty < 10.0);
 }
+
+#[test]
+fn test_closed_loop_fourier_torsion_refinement() {
+    let engine = KekuleEngine::auto_load();
+    let mut res = engine.parameterize(ASPIRIN_MOL2, Some("aspirin.mol2")).unwrap();
+
+    // Synthesize a clean 18-point QM torsion scan (ORCA .relaxscanact.dat style in kcal/mol)
+    // True curve: V(phi) = 2.5*(1 - cos(2*phi)) + 0.9*(1 + cos(phi))
+    let mut scan_txt = String::new();
+    for deg in (-180..180).step_by(20) {
+        let r = (deg as f64).to_radians();
+        let e = 2.5 * (1.0 - (2.0 * r).cos()) + 0.9 * (1.0 + r.cos());
+        scan_txt.push_str(&format!("{:.1}  {:.6}\n", deg as f64, e));
+    }
+
+    let dih = res
+        .bonded
+        .dihedrals
+        .iter()
+        .max_by(|a, b| a.penalty.total_cmp(&b.penalty))
+        .unwrap()
+        .clone();
+
+    let pts = kekule_core::refine::parse_qm_scan(&scan_txt, &res.molecule, dih.atoms).unwrap();
+    assert_eq!(pts.len(), 18);
+
+    let report =
+        kekule_core::refine::fit_fourier_torsion(&res.molecule, &res.bonded, &dih, &pts).unwrap();
+    assert!(
+        report.rmse_after_kcal < 0.05,
+        "Fourier fit RMSE should be near-exact on synthetic cosine curve, got {}",
+        report.rmse_after_kcal
+    );
+
+    kekule_core::refine::apply_refined_dihedral(
+        &mut res,
+        &dih.types,
+        report.fitted_terms.clone(),
+    );
+
+    let updated = res
+        .bonded
+        .dihedrals
+        .iter()
+        .find(|d| d.atoms == dih.atoms)
+        .unwrap();
+    assert_eq!(updated.penalty, 0.0);
+    assert!(updated.exact);
+    assert!(!res.outputs.gromacs_itp.is_empty());
+    assert!(!res.outputs.openmm_xml.is_empty());
+}

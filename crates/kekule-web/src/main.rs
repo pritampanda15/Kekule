@@ -66,6 +66,31 @@ struct QmScanRequest {
     steps: Option<usize>,
 }
 
+#[derive(Deserialize)]
+struct RefineFitRequest {
+    result: kekule_core::ParameterizationResult,
+    dihedral_atoms: [usize; 4],
+    scan_text: String,
+}
+
+#[derive(Deserialize)]
+struct RefineXtbRequest {
+    result: kekule_core::ParameterizationResult,
+    dihedral_atoms: [usize; 4],
+    steps: Option<usize>,
+}
+
+#[derive(Serialize)]
+struct RefineResponse {
+    report: kekule_core::refine::TorsionRefinementReport,
+    updated_result: kekule_core::ParameterizationResult,
+}
+
+#[derive(Serialize)]
+struct CapabilitiesResponse {
+    xtb_available: bool,
+}
+
 #[derive(Serialize)]
 struct ErrorBody {
     error: String,
@@ -103,8 +128,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/forcefield/load", post(load_custom_forcefield))
         .route("/api/forcefield/fetch-official", post(fetch_official_handler))
         .route("/api/benchmark", get(run_benchmark_handler))
+        .route("/api/capabilities", get(capabilities_handler))
         .route("/api/parameterize", post(parameterize_handler))
         .route("/api/qm-scan", post(qm_scan_handler))
+        .route("/api/refine/fit", post(refine_fit_handler))
+        .route("/api/refine/xtb", post(refine_xtb_handler))
         .with_state(state);
 
     let addr = SocketAddr::from(([127, 0, 0, 1], cli.port));
@@ -246,4 +274,101 @@ async fn qm_scan_handler(Json(req): Json<QmScanRequest>) -> impl IntoResponse {
         req.steps.unwrap_or(24),
     );
     Json(bundle)
+}
+
+async fn capabilities_handler() -> impl IntoResponse {
+    Json(CapabilitiesResponse {
+        xtb_available: kekule_core::refine::find_xtb_binary().is_some(),
+    })
+}
+
+async fn refine_fit_handler(Json(req): Json<RefineFitRequest>) -> Response {
+    let mut res = req.result;
+    let Some(dih) = res
+        .bonded
+        .dihedrals
+        .iter()
+        .find(|d| d.atoms == req.dihedral_atoms)
+        .cloned()
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ErrorBody {
+                error: "Target dihedral not found in topology".into(),
+            }),
+        )
+            .into_response();
+    };
+    let pts = match kekule_core::refine::parse_qm_scan(&req.scan_text, &res.molecule, dih.atoms) {
+        Ok(p) => p,
+        Err(e) => {
+            return (StatusCode::BAD_REQUEST, Json(ErrorBody { error: e })).into_response();
+        }
+    };
+    match kekule_core::refine::fit_fourier_torsion(&res.molecule, &res.bonded, &dih, &pts) {
+        Ok(report) => {
+            kekule_core::refine::apply_refined_dihedral(
+                &mut res,
+                &dih.types,
+                report.fitted_terms.clone(),
+            );
+            Json(RefineResponse {
+                report,
+                updated_result: res,
+            })
+            .into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, Json(ErrorBody { error: e })).into_response(),
+    }
+}
+
+async fn refine_xtb_handler(Json(req): Json<RefineXtbRequest>) -> Response {
+    let mut res = req.result;
+    let Some(dih) = res
+        .bonded
+        .dihedrals
+        .iter()
+        .find(|d| d.atoms == req.dihedral_atoms)
+        .cloned()
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ErrorBody {
+                error: "Target dihedral not found in topology".into(),
+            }),
+        )
+            .into_response();
+    };
+    let steps = req.steps.unwrap_or(18).clamp(8, 36);
+    let mol_c = res.molecule.clone();
+    let bonded_c = res.bonded.clone();
+    let dih_c = dih.clone();
+
+    let run = tokio::task::spawn_blocking(move || {
+        kekule_core::refine::run_local_xtb_refinement(&mol_c, &bonded_c, &dih_c, steps)
+    })
+    .await;
+
+    match run {
+        Ok(Ok(report)) => {
+            kekule_core::refine::apply_refined_dihedral(
+                &mut res,
+                &dih.types,
+                report.fitted_terms.clone(),
+            );
+            Json(RefineResponse {
+                report,
+                updated_result: res,
+            })
+            .into_response()
+        }
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(ErrorBody { error: e })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorBody {
+                error: e.to_string(),
+            }),
+        )
+            .into_response(),
+    }
 }
