@@ -1147,10 +1147,10 @@ function drawScene() {
       }
 
       // High-contrast ring badge pill
-      ctx.font = '700 10px "SF Mono", monospace';
+      ctx.font = '700 12px "SF Mono", monospace';
       ctx.textAlign = 'center';
       ctx.fillStyle = isArom ? pal.ringLabelArom : pal.ringLabelAliph;
-      ctx.fillText(isArom ? `${ring.size}-ring · 6π` : `${ring.size}-ring`, rcx, rcy + 3.5);
+      ctx.fillText(isArom ? `${ring.size}-ring · 6π` : `${ring.size}-ring`, rcx, rcy + 4);
     });
   }
 
@@ -1580,18 +1580,18 @@ function drawSelectedBondedHighlightOver(proj, mol, sel, t, pal) {
     ctx.globalAlpha = 1;
 
     // Role index badge (1..4) at top-right of atom
-    const bx = p.sx + 15;
-    const by = p.sy - 15;
+    const bx = p.sx + 17;
+    const by = p.sy - 17;
     ctx.shadowBlur = 6;
     ctx.fillStyle = accent;
     ctx.beginPath();
-    ctx.arc(bx, by, 8.5, 0, Math.PI * 2);
+    ctx.arc(bx, by, 10, 0, Math.PI * 2);
     ctx.fill();
     ctx.shadowBlur = 0;
     ctx.fillStyle = '#ffffff';
-    ctx.font = '800 9.5px "SF Mono", monospace';
+    ctx.font = '800 11px "SF Mono", monospace';
     ctx.textAlign = 'center';
-    ctx.fillText(String(idx + 1), bx, by + 3.2);
+    ctx.fillText(String(idx + 1), bx, by + 3.8);
     ctx.restore();
   });
 
@@ -1701,9 +1701,9 @@ function drawRotatableTorsionsOverlay(proj, res, t, pal, focusSel) {
 
 function drawCalloutPill(x, y, text, accent, pal, compact = false) {
   ctx.save();
-  ctx.font = compact ? '700 10px "SF Mono", monospace' : '700 12px "SF Mono", monospace';
-  const tw = ctx.measureText(text).width + (compact ? 14 : 20);
-  const th = compact ? 19 : 24;
+  ctx.font = compact ? '700 11.5px "SF Mono", monospace' : '700 13.5px "SF Mono", monospace';
+  const tw = ctx.measureText(text).width + (compact ? 16 : 24);
+  const th = compact ? 22 : 28;
   const rx = x - tw / 2;
   const ry = y - th / 2;
 
@@ -1711,20 +1711,20 @@ function drawCalloutPill(x, y, text, accent, pal, compact = false) {
   ctx.shadowBlur = compact ? 8 : 16;
   ctx.fillStyle = compact
     ? pal.isLight
-      ? 'rgba(255, 255, 255, 0.92)'
-      : 'rgba(18, 22, 34, 0.88)'
+      ? 'rgba(255, 255, 255, 0.94)'
+      : 'rgba(18, 22, 34, 0.90)'
     : accent;
   roundRect(ctx, rx, ry, tw, th, th / 2);
   ctx.fill();
   ctx.shadowBlur = 0;
 
-  ctx.strokeStyle = compact ? accent : 'rgba(255, 255, 255, 0.65)';
-  ctx.lineWidth = compact ? 1.2 : 1.5;
+  ctx.strokeStyle = compact ? accent : 'rgba(255, 255, 255, 0.70)';
+  ctx.lineWidth = compact ? 1.3 : 1.6;
   ctx.stroke();
 
   ctx.fillStyle = compact ? pal.tagText : '#ffffff';
   ctx.textAlign = 'center';
-  ctx.fillText(text, x, y + (compact ? 3.4 : 4.2));
+  ctx.fillText(text, x, y + (compact ? 4.0 : 4.8));
   ctx.restore();
   return { x: rx, y: ry, w: tw, h: th };
 }
@@ -1764,18 +1764,18 @@ function drawAtoms2DSkeletal(proj, mol, stage, prog, pal, focusAtomSet = null) {
 
       if (state.showLabels) {
         if (stage === 4) {
-          drawMicroTag(p.sx, p.sy + 15, a.cgenff_type, pal.canvasAccentBlue, pal);
+          drawMicroTag(p.sx, p.sy + 18, a.cgenff_type, pal.canvasAccentBlue, pal);
         } else if (stage === 5 && Math.abs(a.partial_charge) > 0.04) {
           const qStr = `${a.partial_charge >= 0 ? '+' : ''}${a.partial_charge.toFixed(2)}`;
           drawMicroTag(
             p.sx,
-            p.sy + 15,
+            p.sy + 18,
             qStr,
             a.partial_charge >= 0 ? pal.canvasAccentBlue : pal.canvasAccentRed,
             pal
           );
         } else if (stage >= 6) {
-          drawMicroTag(p.sx, p.sy + 15, a.cgenff_type, pal.canvasAccentBlue, pal);
+          drawMicroTag(p.sx, p.sy + 18, a.cgenff_type, pal.canvasAccentBlue, pal);
         }
       }
       ctx.restore();
@@ -1783,7 +1783,7 @@ function drawAtoms2DSkeletal(proj, mol, stage, prog, pal, focusAtomSet = null) {
     }
 
     // Heteroatoms, LPH, hovered/focused carbons, or shown Hydrogens: crisp knockout halo + bold element symbol
-    const clearR = isH ? 8.5 : a.is_lone_pair ? 11.5 : 12.5;
+    const clearR = isH ? 10 : a.is_lone_pair ? 13 : 14.5;
     ctx.fillStyle = pal.haloClear;
     ctx.beginPath();
     ctx.arc(p.sx, p.sy, clearR * pop, 0, Math.PI * 2);
@@ -1797,17 +1797,17 @@ function drawAtoms2DSkeletal(proj, mol, stage, prog, pal, focusAtomSet = null) {
 
     ctx.textAlign = 'center';
     ctx.font = isH
-      ? '600 10.5px system-ui, sans-serif'
-      : '700 13.5px system-ui, sans-serif';
+      ? '600 12px system-ui, sans-serif'
+      : '700 15.5px system-ui, sans-serif';
     ctx.fillStyle = a.is_lone_pair ? pal.canvasAccentPurple : baseCol;
     const sym = a.is_lone_pair ? a.name : isHovered || (focusAtomSet && inFocus) ? a.name : a.element;
-    ctx.fillText(sym, p.sx, p.sy + (isH ? 3.5 : 4.8));
+    ctx.fillText(sym, p.sx, p.sy + (isH ? 4.2 : 5.4));
 
     if (state.showLabels && (!isH || isHovered || (focusAtomSet && inFocus))) {
       if (stage === 4) {
         drawMicroTag(
           p.sx,
-          p.sy + clearR + 9,
+          p.sy + clearR + 12,
           a.cgenff_type,
           a.is_lone_pair ? pal.canvasAccentPurple : pal.canvasAccentBlue,
           pal
@@ -1816,7 +1816,7 @@ function drawAtoms2DSkeletal(proj, mol, stage, prog, pal, focusAtomSet = null) {
         const qStr = `${a.partial_charge >= 0 ? '+' : ''}${a.partial_charge.toFixed(2)}`;
         drawMicroTag(
           p.sx,
-          p.sy + clearR + 9,
+          p.sy + clearR + 12,
           stage === 5 ? qStr : a.cgenff_type,
           a.partial_charge >= 0 ? pal.canvasAccentBlue : pal.canvasAccentRed,
           pal
@@ -1849,12 +1849,12 @@ function drawAtoms3DSpheres(proj, mol, stage, prog, pal, focusAtomSet = null) {
     if (focusAtomSet && !inFocus) ctx.globalAlpha = 0.28;
 
     const baseR = a.is_lone_pair
-      ? 7.8
+      ? 9.2
       : a.element === 'H'
-        ? 7.8
+        ? 8.8
         : a.element === 'Cl' || a.element === 'Br'
-          ? 14.5
-          : 12.2;
+          ? 16.5
+          : 14.0;
     const focusBoost = focusAtomSet && inFocus ? 1.18 : 1.0;
     const radius = baseR * p.persp * pop * (a.index === state.hoveredAtomIdx ? 1.28 : focusBoost);
 
@@ -1915,14 +1915,14 @@ function drawAtoms3DSpheres(proj, mol, stage, prog, pal, focusAtomSet = null) {
 
     if (state.showLabels && (a.element !== 'H' || a.index === state.hoveredAtomIdx || a.is_lone_pair)) {
       ctx.textAlign = 'center';
-      ctx.font = '700 9.5px system-ui, sans-serif';
+      ctx.font = '700 11.5px system-ui, sans-serif';
       ctx.fillStyle = '#ffffff';
-      ctx.fillText(a.name, p.sx, p.sy + 3.2);
+      ctx.fillText(a.name, p.sx, p.sy + 4.0);
 
       if (stage === 4) {
         drawMicroTag(
           p.sx,
-          p.sy + radius + 11,
+          p.sy + radius + 13,
           a.cgenff_type,
           a.is_lone_pair ? pal.canvasAccentPurple : pal.canvasAccentBlue,
           pal
@@ -1931,7 +1931,7 @@ function drawAtoms3DSpheres(proj, mol, stage, prog, pal, focusAtomSet = null) {
         const qStr = `${a.partial_charge >= 0 ? '+' : ''}${a.partial_charge.toFixed(2)}`;
         drawMicroTag(
           p.sx,
-          p.sy + radius + 11,
+          p.sy + radius + 13,
           stage === 5 ? qStr : a.cgenff_type,
           a.partial_charge >= 0 ? pal.canvasAccentBlue : pal.canvasAccentRed,
           pal
@@ -1944,21 +1944,22 @@ function drawAtoms3DSpheres(proj, mol, stage, prog, pal, focusAtomSet = null) {
 
 function drawMicroTag(x, y, text, accent, pal) {
   ctx.save();
-  ctx.font = '600 9px "SF Mono", monospace';
-  const tw = ctx.measureText(text).width + 9;
+  ctx.font = '700 11.5px "SF Mono", monospace';
+  const tw = ctx.measureText(text).width + 13;
+  const th = 18;
   ctx.shadowColor = pal.tagShadow;
-  ctx.shadowBlur = pal.isLight ? 6 : 8;
+  ctx.shadowBlur = pal.isLight ? 7 : 10;
   ctx.shadowOffsetY = 2;
   ctx.fillStyle = pal.tagBg;
-  roundRect(ctx, x - tw / 2, y - 8, tw, 13.5, 5);
+  roundRect(ctx, x - tw / 2, y - th / 2, tw, th, 6.5);
   ctx.fill();
   ctx.shadowColor = 'transparent';
   ctx.strokeStyle = accent;
-  ctx.lineWidth = pal.isLight ? 1.0 : 0.85;
+  ctx.lineWidth = pal.isLight ? 1.2 : 1.0;
   ctx.stroke();
   ctx.fillStyle = pal.tagText;
   ctx.textAlign = 'center';
-  ctx.fillText(text, x, y + 1.8);
+  ctx.fillText(text, x, y + 3.8);
   ctx.restore();
 }
 
