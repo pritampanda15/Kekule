@@ -353,7 +353,7 @@ impl KekuleEngine {
             details: vec![
                 format!("Fitted BCI pairs from RTF: {}", charges.bci_table_size),
                 format!("RTF LSQ residual RMS: {:.4} e", charges.solver_residual_rms),
-                format!("Exact integer charge conservation verified"),
+                "Exact integer charge conservation verified".to_string(),
             ],
         });
 
