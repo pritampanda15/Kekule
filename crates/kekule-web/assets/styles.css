@@ -379,6 +379,31 @@ html[data-theme="light"] .orb {
   min-height: 0;
 }
 
+.section-header-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.text-link-btn {
+  border: none;
+  background: transparent;
+  color: var(--blue);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 550;
+  cursor: pointer;
+  padding: 0 2px;
+}
+
+.text-link-btn:hover {
+  text-decoration: underline;
+}
+
+.uploaded-list {
+  max-height: 220px;
+}
+
 .section-label {
   font-size: 11px;
   font-weight: 600;

@@ -15,7 +15,8 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
   <img src="https://img.shields.io/badge/Rust-1.80%2B-orange.svg" alt="Rust" />
-  <img src="https://img.shields.io/badge/1M%20PubChem%20Mols-4.5%20min%20(20.4%20GB%20.itp)-30d158.svg" alt="1M PubChem Benchmark" />
+  <img src="https://img.shields.io/badge/1M%20PubChem%20Mols-3.99%20min%20(20.4%20GB%20.itp)-30d158.svg" alt="1M PubChem Benchmark" />
+  <img src="https://img.shields.io/badge/Penalty%20%E2%89%A450-74.7%25%20of%201M%20PubChem-0a84ff.svg" alt="74.7% <= 50 penalty" />
   <img src="https://img.shields.io/badge/Outputs-CHARMM%20%7C%20GROMACS%20%7C%20OpenMM-bf5af2.svg" alt="Outputs" />
 </p>
 
@@ -28,33 +29,45 @@ Drop any `.mol2`, `.sdf`, or `.pdb` ligand directly into the browser — **Kekul
 
 ---
 
-## 1,000,000 Real PubChem Molecule Benchmark Study
+## 1,000,000 Real PubChem Molecule Benchmark Study (Speed & Max Penalty)
 
-To test Kekulé at true virtual-screening scale, we downloaded the first **1,000,000 real compounds** from NCBI PubChem (`Compound_000000001_000500000.sdf.gz` through `Compound_001000001_001500000.sdf.gz`, 903 MB compressed) and ran the full 7-stage Rust pipeline against the official public **CHARMM36 CGenFF 5.0** parameter set (`2,331` residues, `1,305` bonds, `6,776` angles, `29,044` dihedral terms, `489` impropers) on a single **12-core M4 Pro laptop (24 GB RAM)**.
+To evaluate both **virtual-screening throughput** and **parameter analogy quality (max penalty)** at true million-molecule scale, we downloaded the first **1,000,000 real compounds** from NCBI PubChem (`Compound_000000001_000500000.sdf.gz` through `Compound_001000001_001500000.sdf.gz`, 903 MB compressed) and ran the full 7-stage Rust pipeline — including native GROMACS `.itp` generation — against the official public **CHARMM36 CGenFF 5.0** parameter set (`2,331` residues, `1,305` bonds, `6,776` angles, `29,044` dihedral terms, `489` impropers) on a single **12-core M4 Pro laptop (24 GB RAM)**.
 
-### Headline Results
+### Headline Throughput Results
 
-| Benchmark Mode | Molecules | Skipped | Pure Rust Time | End-to-End Wall Time *(incl. `.sdf.gz` decompression)* | Average Throughput | Peak Warm-Cache Throughput | Generated Output |
+| Benchmark Mode | Molecules | Skipped | Pure Rust Time | End-to-End Wall Time *(incl. `.sdf.gz`)* | Average Rate | Peak Warm-Cache Rate | Output Generated |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Stages 1–6** *(Parse, Rings, Kekulé, Typing+LPH, BCI Charges, Bonded Analogy)* | **1,000,000** | **0** | **249.17 s** (`4.15 min`) | **262.74 s** (`4.38 min`) | **4,013 mol/s** (`249 µs/mol`) | **9,733 mol/s** (`103 µs/mol`) | Full in-memory topology |
-| **Stages 1–7** *(Full Pipeline + Native GROMACS `.itp` Serialization)* | **1,000,000** | **0** | **256.79 s** (`4.28 min`) | **270.21 s** (`4.50 min`) | **3,894 mol/s** (`257 µs/mol`) | **9,250+ mol/s** (`108 µs/mol`) | **20.43 GB** of `.itp` files |
+| **Full Stages 1–7** *(Parse, Implicit-H, Rings, Kekulé, Typing+LPH, BCI Charges, Bonded Analogy + GROMACS `.itp`)* | **1,000,000** | **0** | **226.13 s** (`3.77 min`) | **239.86 s** (`3.99 min`) | **4,422 mol/s** (`226 µs/mol`) | **13,284 mol/s** (`75 µs/mol`) | **20.39 GB** of `.itp` files |
+
+### Max-Penalty Quality Distribution Across 1,000,000 Real PubChem Compounds
+
+Following the standard CGenFF penalty interpretation (`< 10` good / ready to simulate; `10–50` fair / basic validation recommended; `> 50` high / QM validation recommended):
+
+| Penalty Metric | Exact (`0.0`) | Good (`< 10`) | Fair (`10 – 50`) | High (`> 50`) | Median | Mean | p90 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Max Parameter Penalty** *(bonds, angles, dihedrals, impropers)* | `32,715` (`3.27%`) | **`220,607` (`22.06%`)** | **`526,720` (`52.67%`)** | `252,673` (`25.27%`) | **`34`** | `44.3` | `122` |
+| **Max Charge Penalty** *(BCI least-squares)* | `206,511` (`20.65%`) | **`804,081` (`80.41%`)** | `195,919` (`19.59%`) | **`0` (`0.00%`)** | **`2`** | `8.0` | `24` |
+| **Combined `max(param, charge)`** | — | **`22.04%`** | **`52.69%`** | `25.27%` | **`34`** | — | — |
+
+- **74.73% (`747,327` molecules)** of all 1,000,000 unfiltered PubChem compounds score **≤ 50** max parameter penalty (`81.06%` mean exact bonded match across `107.48 million` dihedrals!).
+- **80.41% (`804,081` molecules)** achieve **Good (`< 10`)** max charge penalty (median charge penalty **`2`**).
 
 ### Chemistry Scale Processed Across 1,000,000 PubChem Compounds
-- **42,487,510 atoms** typed & charged with exact integer charge conservation
-- **43,717,636 bonds** perceived & Kekulized
+- **42,491,653 atoms** typed & charged with exact integer charge conservation
+- **43,721,779 bonds** perceived & Kekulized
 - **2,556,934 rings** perceived (SSSR, fusion & Hückel $4n+2$ aromaticity)
 - **242,425 halogen $\sigma$-hole virtual sites** (`LPH` / GROMACS `[ virtual_sites2 ]`) inserted automatically
-- **107,482,328 proper dihedrals** assigned via exact O(1) lookup + cached ring-topology-aware analogy search
+- **107,482,447 proper dihedrals** assigned via exact O(1) lookup + cached ring-topology-aware analogy search
 
-### Cache-Warming Throughput Progression (1,000,000 Molecules, Stages 1–6)
+### Cache-Warming Throughput Progression (1,000,000 Molecules, Full Stages 1–7 + `.itp`)
 
 | Window (Molecules) | Cumulative Wall Time | Window Throughput | Notes |
 | :--- | :---: | :---: | :--- |
-| `0 → 106k` | `73.6 s` | `1,448 mol/s` | Cold analogy cache discovering diverse PubChem motifs |
-| `205k → 303k` | `142.1 s` | `3,121 mol/s` | Cache warming across common heterocycles |
-| `508k → 606k` | `218.3 s` | `5,650 mol/s` | High cache hit rate across bonded quartets |
-| `606k → 705k` | `228.9 s` | **9,274 mol/s** | Warm steady state |
-| `705k → 803k` | `239.0 s` | **9,733 mol/s** | Peak steady state (~10M molecules in ~17 min on 1 laptop) |
+| `0 → 106k` | `70.8 s` | `1,503 mol/s` | Cold analogy cache discovering diverse PubChem motifs |
+| `205k → 303k` | `136.8 s` | `3,255 mol/s` | Cache warming across common heterocycles |
+| `508k → 606k` | `207.3 s` | `6,222 mol/s` | High cache hit rate across bonded quartets |
+| `606k → 705k` | `215.7 s` | **11,703 mol/s** | Warm steady state (incl. GROMACS `.itp` serialization) |
+| `705k → 803k` | `223.1 s` | **13,284 mol/s** | Peak steady state (~10M molecules in ~12.5 min on 1 laptop) |
 
 ### Reproduce This Benchmark Yourself
 ```bash

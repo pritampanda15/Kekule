@@ -79,6 +79,9 @@ pub struct BatchItemStats {
     pub lph_sites: u64,
     pub dihedrals: u64,
     pub output_bytes: u64,
+    pub max_param_penalty: f64,
+    pub max_charge_penalty: f64,
+    pub exact_match_ratio: f64,
 }
 
 pub struct KekuleEngine {
@@ -167,7 +170,7 @@ impl KekuleEngine {
         let mut rings = perceive_rings(&mut mol);
         perceive_resonance_and_kekulize(&mut mol, &mut rings);
         let typing = assign_atom_types_and_lone_pairs(&mut mol, &self.forcefield);
-        let _charges = assign_bci_charges(&mut mol, &self.bci_model);
+        let charges = assign_bci_charges(&mut mol, &self.bci_model);
         let bonded =
             assign_bonded_parameters_cached(&mol, &self.forcefield, Some(&self.analogy_cache));
         let output_bytes = if emit_itp {
@@ -182,6 +185,9 @@ impl KekuleEngine {
             lph_sites: typing.lone_pairs.len() as u64,
             dihedrals: bonded.dihedrals.len() as u64,
             output_bytes,
+            max_param_penalty: bonded.max_param_penalty,
+            max_charge_penalty: charges.max_charge_penalty,
+            exact_match_ratio: bonded.exact_match_ratio,
         })
     }
 

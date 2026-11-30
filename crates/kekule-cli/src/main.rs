@@ -182,6 +182,139 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+#[derive(Default, Clone)]
+struct PenaltyAgg {
+    atoms: u64,
+    bonds: u64,
+    rings: u64,
+    lph_sites: u64,
+    dihedrals: u64,
+    output_bytes: u64,
+    exact_ratio_sum: f64,
+    // Parameter penalty distribution
+    param_sum: f64,
+    param_zero: u64,
+    param_lt10: u64,
+    param_10_50: u64,
+    param_gt50: u64,
+    // Charge penalty distribution
+    charge_sum: f64,
+    charge_zero: u64,
+    charge_lt10: u64,
+    charge_10_50: u64,
+    charge_gt50: u64,
+    // Combined max(param, charge) penalty distribution
+    comb_lt10: u64,
+    comb_10_50: u64,
+    comb_gt50: u64,
+    // 1-unit histogram [0..500] for exact median/p90 computation
+    param_hist: Vec<u64>,
+    charge_hist: Vec<u64>,
+}
+
+impl PenaltyAgg {
+    fn new() -> Self {
+        Self {
+            param_hist: vec![0u64; 501],
+            charge_hist: vec![0u64; 501],
+            ..Self::default()
+        }
+    }
+
+    fn record(&mut self, item: &BatchItemStats) {
+        self.atoms += item.atoms;
+        self.bonds += item.bonds;
+        self.rings += item.rings;
+        self.lph_sites += item.lph_sites;
+        self.dihedrals += item.dihedrals;
+        self.output_bytes += item.output_bytes;
+        self.exact_ratio_sum += item.exact_match_ratio;
+
+        let pp = item.max_param_penalty;
+        let cp = item.max_charge_penalty;
+        let comb = pp.max(cp);
+
+        self.param_sum += pp;
+        if pp < 1e-6 {
+            self.param_zero += 1;
+        }
+        if pp < 10.0 {
+            self.param_lt10 += 1;
+        } else if pp <= 50.0 {
+            self.param_10_50 += 1;
+        } else {
+            self.param_gt50 += 1;
+        }
+
+        self.charge_sum += cp;
+        if cp < 1e-6 {
+            self.charge_zero += 1;
+        }
+        if cp < 10.0 {
+            self.charge_lt10 += 1;
+        } else if cp <= 50.0 {
+            self.charge_10_50 += 1;
+        } else {
+            self.charge_gt50 += 1;
+        }
+
+        if comb < 10.0 {
+            self.comb_lt10 += 1;
+        } else if comb <= 50.0 {
+            self.comb_10_50 += 1;
+        } else {
+            self.comb_gt50 += 1;
+        }
+
+        let pb = (pp.round() as usize).min(500);
+        let cb = (cp.round() as usize).min(500);
+        self.param_hist[pb] += 1;
+        self.charge_hist[cb] += 1;
+    }
+
+    fn merge(&mut self, other: &Self) {
+        self.atoms += other.atoms;
+        self.bonds += other.bonds;
+        self.rings += other.rings;
+        self.lph_sites += other.lph_sites;
+        self.dihedrals += other.dihedrals;
+        self.output_bytes += other.output_bytes;
+        self.exact_ratio_sum += other.exact_ratio_sum;
+        self.param_sum += other.param_sum;
+        self.param_zero += other.param_zero;
+        self.param_lt10 += other.param_lt10;
+        self.param_10_50 += other.param_10_50;
+        self.param_gt50 += other.param_gt50;
+        self.charge_sum += other.charge_sum;
+        self.charge_zero += other.charge_zero;
+        self.charge_lt10 += other.charge_lt10;
+        self.charge_10_50 += other.charge_10_50;
+        self.charge_gt50 += other.charge_gt50;
+        self.comb_lt10 += other.comb_lt10;
+        self.comb_10_50 += other.comb_10_50;
+        self.comb_gt50 += other.comb_gt50;
+        for i in 0..self.param_hist.len() {
+            self.param_hist[i] += other.param_hist[i];
+            self.charge_hist[i] += other.charge_hist[i];
+        }
+    }
+
+    fn percentile(hist: &[u64], total: u64, frac: f64) -> usize {
+        if total == 0 {
+            return 0;
+        }
+        let target = ((total as f64) * frac).ceil() as u64;
+        let mut acc = 0u64;
+        for (bin, &cnt) in hist.iter().enumerate() {
+            acc += cnt;
+            if acc >= target {
+                return bin;
+            }
+        }
+        500
+    }
+}
+
 fn run_sdf_benchmark(
     engine: &KekuleEngine,
     files: &[PathBuf],
@@ -199,7 +332,7 @@ fn run_sdf_benchmark(
     let mut total_seen = 0usize;
     let mut total_ok = 0u64;
     let mut total_skipped = 0u64;
-    let mut agg = BatchItemStats::default();
+    let mut agg = PenaltyAgg::new();
     let mut compute_ns = 0u128;
 
     const BATCH_SIZE: usize = 8192;
@@ -213,17 +346,12 @@ fn run_sdf_benchmark(
         let (ok, skipped, stats) = batch
             .par_iter()
             .fold(
-                || (0u64, 0u64, BatchItemStats::default()),
+                || (0u64, 0u64, PenaltyAgg::new()),
                 |(mut ok, mut sk, mut st), rec| {
                     match engine.parameterize_batch_sdf(rec, emit_itp) {
                         Ok(item) => {
                             ok += 1;
-                            st.atoms += item.atoms;
-                            st.bonds += item.bonds;
-                            st.rings += item.rings;
-                            st.lph_sites += item.lph_sites;
-                            st.dihedrals += item.dihedrals;
-                            st.output_bytes += item.output_bytes;
+                            st.record(&item);
                         }
                         Err(_) => sk += 1,
                     }
@@ -231,31 +359,18 @@ fn run_sdf_benchmark(
                 },
             )
             .reduce(
-                || (0u64, 0u64, BatchItemStats::default()),
-                |a, b| {
-                    (
-                        a.0 + b.0,
-                        a.1 + b.1,
-                        BatchItemStats {
-                            atoms: a.2.atoms + b.2.atoms,
-                            bonds: a.2.bonds + b.2.bonds,
-                            rings: a.2.rings + b.2.rings,
-                            lph_sites: a.2.lph_sites + b.2.lph_sites,
-                            dihedrals: a.2.dihedrals + b.2.dihedrals,
-                            output_bytes: a.2.output_bytes + b.2.output_bytes,
-                        },
-                    )
+                || (0u64, 0u64, PenaltyAgg::new()),
+                |mut a, b| {
+                    a.0 += b.0;
+                    a.1 += b.1;
+                    a.2.merge(&b.2);
+                    a
                 },
             );
         compute_ns += t0.elapsed().as_nanos();
         total_ok += ok;
         total_skipped += skipped;
-        agg.atoms += stats.atoms;
-        agg.bonds += stats.bonds;
-        agg.rings += stats.rings;
-        agg.lph_sites += stats.lph_sites;
-        agg.dihedrals += stats.dihedrals;
-        agg.output_bytes += stats.output_bytes;
+        agg.merge(&stats);
         batch.clear();
         total_ok
     };
@@ -342,6 +457,72 @@ fn run_sdf_benchmark(
         compute_rate,
         1e6 / compute_rate.max(1.0),
         (agg.atoms as f64 / compute_secs.max(1e-9)) / 1e6
+    );
+
+    let n_f = total_ok.max(1) as f64;
+    let pct = |c: u64| (c as f64 / n_f) * 100.0;
+    println!("\n--- Max-Penalty Quality Distribution ({} Real Molecules) ---", total_ok);
+    println!(
+        "Mean Exact Bonded Match: {:.2}%",
+        (agg.exact_ratio_sum / n_f) * 100.0
+    );
+    println!(
+        "Max Parameter Penalty:   median = {} | p90 = {} | mean = {:.1}",
+        PenaltyAgg::percentile(&agg.param_hist, total_ok, 0.50),
+        PenaltyAgg::percentile(&agg.param_hist, total_ok, 0.90),
+        agg.param_sum / n_f
+    );
+    println!(
+        "  • Exact (0.0):         {:>8} ({:5.2}%)",
+        agg.param_zero,
+        pct(agg.param_zero)
+    );
+    println!(
+        "  • Good (< 10):         {:>8} ({:5.2}%)  [ready to simulate]",
+        agg.param_lt10,
+        pct(agg.param_lt10)
+    );
+    println!(
+        "  • Fair (10–50):        {:>8} ({:5.2}%)  [basic validation]",
+        agg.param_10_50,
+        pct(agg.param_10_50)
+    );
+    println!(
+        "  • High (> 50):         {:>8} ({:5.2}%)  [QM validation]",
+        agg.param_gt50,
+        pct(agg.param_gt50)
+    );
+    println!(
+        "Max Charge Penalty:      median = {} | p90 = {} | mean = {:.1}",
+        PenaltyAgg::percentile(&agg.charge_hist, total_ok, 0.50),
+        PenaltyAgg::percentile(&agg.charge_hist, total_ok, 0.90),
+        agg.charge_sum / n_f
+    );
+    println!(
+        "  • Exact (0.0):         {:>8} ({:5.2}%)",
+        agg.charge_zero,
+        pct(agg.charge_zero)
+    );
+    println!(
+        "  • Good (< 10):         {:>8} ({:5.2}%)",
+        agg.charge_lt10,
+        pct(agg.charge_lt10)
+    );
+    println!(
+        "  • Fair (10–50):        {:>8} ({:5.2}%)",
+        agg.charge_10_50,
+        pct(agg.charge_10_50)
+    );
+    println!(
+        "  • High (> 50):         {:>8} ({:5.2}%)",
+        agg.charge_gt50,
+        pct(agg.charge_gt50)
+    );
+    println!(
+        "Overall Combined Tier:   Good (<10): {:.2}% | Fair (10–50): {:.2}% | High (>50): {:.2}%",
+        pct(agg.comb_lt10),
+        pct(agg.comb_10_50),
+        pct(agg.comb_gt50)
     );
     Ok(())
 }

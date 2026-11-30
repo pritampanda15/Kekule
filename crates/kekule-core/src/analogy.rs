@@ -542,8 +542,11 @@ pub fn assign_bonded_parameters_cached(
         }
         let is_carbonyl_center =
             atom.cgenff_type.starts_with("CG2O") || atom.cgenff_type == "CG2R63";
-        let is_amide_n = matches!(atom.cgenff_type.as_str(), "NG2S1" | "NG2S2" | "NG2S0");
-        if !is_carbonyl_center && !is_amide_n {
+        // In official CHARMM36 par_all36_cgenff.prm, amide nitrogens (NG2S0/1/2) do NOT carry
+        // N-centered impropers (planarity is governed by the CG2O1 improper + n=2 amide dihedrals);
+        // only nitro groups (NG2O1) carry N-centered impropers.
+        let is_nitro_n = atom.cgenff_type == "NG2O1";
+        if !is_carbonyl_center && !is_nitro_n {
             continue;
         }
         // Order neighbors: put double-bonded O second or third cleanly

@@ -747,6 +747,14 @@ pub fn sanitize_molecule(mol: &mut Molecule) {
 
     mol.recompute_degrees_and_valence();
 
+    // If the input file is heavy-atom-only (e.g., 2D/3D RDKit/ChEMBL SDF or PDB with 0 explicit H),
+    // automatically add explicit hydrogens with clean valence-aware geometry before typing & BCI charges!
+    let has_explicit_h = mol.atoms.iter().any(|a| a.element == "H");
+    if !has_explicit_h && !mol.atoms.is_empty() {
+        add_implicit_hydrogens(mol);
+        mol.recompute_degrees_and_valence();
+    }
+
     // Infer formal charges if none explicitly provided (e.g. from MOL2 SYBYL types)
     for i in 0..mol.atoms.len() {
         if mol.atoms[i].formal_charge == 0 {
@@ -797,6 +805,208 @@ pub fn sanitize_molecule(mol: &mut Molecule) {
 
     mol.total_formal_charge = mol.atoms.iter().map(|a| a.formal_charge as i32).sum();
     mol.compute_vis_projection();
+}
+
+/// Automatically perceive and place explicit hydrogens on heavy-atom-only inputs
+/// (such as RDKit 2D/3D ChEMBL/ZINC SDFs or crystal-structure PDBs) so CGenFF atom typing,
+/// BCI partial charges, and GROMACS .itp generation are chemically complete.
+fn add_implicit_hydrogens(mol: &mut Molecule) {
+    let orig_n = mol.atoms.len();
+    let mut h_counter = 0usize;
+
+    // Detect if coordinates are essentially planar 2D (all z ≈ 0)
+    let is_2d = mol.atoms.iter().all(|a| a.z.abs() < 1e-3);
+
+    for i in 0..orig_n {
+        let el = mol.atoms[i].element.clone();
+        let fc = mol.atoms[i].formal_charge as i32;
+        let nbrs = mol.neighbors(i);
+
+        // Compute integer bond-order sum (treating aromatic bonds as 1.5 -> rounded correctly for valence)
+        let mut bo_sum = 0.0f64;
+        let mut ar_count = 0usize;
+        for &(_, b_idx) in &nbrs {
+            let ord = mol.bonds[b_idx].input_order;
+            if ord == BondOrder::Aromatic {
+                ar_count += 1;
+                bo_sum += 1.5;
+            } else {
+                bo_sum += ord.numeric();
+            }
+        }
+        // In an aromatic ring, a carbon with 2 aromatic bonds has bond order sum 3 (1 single + 1 double),
+        // while a carbon with 3 aromatic bonds (ring junction) has 4!
+        let eff_valence = if ar_count == 2 {
+            (bo_sum.floor()) as i32
+        } else if ar_count >= 3 {
+            4
+        } else {
+            bo_sum.round() as i32
+        };
+
+        let target_valence: i32 = match el.as_str() {
+            "C" => 4 - fc.abs(),
+            "N" => {
+                // Neutral N has valence 3; ammonium N+ has 4; nitro N+ has 4; pyrrole-like aromatic N with 2 ar bonds needs 1 H if not imine
+                if ar_count == 2 && nbrs.len() == 2 && fc == 0 {
+                    // Pyridine-like =N- has 0 H (valence 3 satisfied by 1 single + 1 double)
+                    3
+                } else {
+                    3 + fc
+                }
+            }
+            "O" => 2 + fc,
+            "S" => {
+                if eff_valence <= 2 {
+                    2 + fc
+                } else if eff_valence <= 4 {
+                    4
+                } else {
+                    6
+                }
+            }
+            "P" => {
+                if eff_valence <= 3 {
+                    3 + fc
+                } else {
+                    5
+                }
+            }
+            _ => eff_valence, // Halogens F/Cl/Br/I and metals: 0 implicit H
+        };
+
+        let need_h = (target_valence - eff_valence).max(0) as usize;
+        if need_h == 0 {
+            continue;
+        }
+
+        // Compute outward unit direction away from existing heavy neighbors
+        let ax = mol.atoms[i].x;
+        let ay = mol.atoms[i].y;
+        let az = mol.atoms[i].z;
+        let mut sx = 0.0f64;
+        let mut sy = 0.0f64;
+        let mut sz = 0.0f64;
+        for &(nb, _) in &nbrs {
+            let dx = mol.atoms[nb].x - ax;
+            let dy = mol.atoms[nb].y - ay;
+            let dz = mol.atoms[nb].z - az;
+            let len = (dx * dx + dy * dy + dz * dz).sqrt().max(1e-6);
+            sx += dx / len;
+            sy += dy / len;
+            sz += dz / len;
+        }
+        let mut ox = -sx;
+        let mut oy = -sy;
+        let mut oz = -sz;
+        let olen = (ox * ox + oy * oy + oz * oz).sqrt();
+        if olen < 1e-4 {
+            ox = 0.0;
+            oy = 1.0;
+            oz = 0.0;
+        } else {
+            ox /= olen;
+            oy /= olen;
+            oz /= olen;
+        }
+
+        let bond_len = match el.as_str() {
+            "O" => 0.96,
+            "N" => 1.01,
+            "S" => 1.34,
+            _ => 1.09,
+        };
+
+        // Construct orthogonal basis (u, v) around outward vector o
+        let (ux, uy, uz) = if is_2d {
+            (-oy, ox, 0.0)
+        } else if ox.abs() < 0.8 {
+            let tx = 0.0;
+            let ty = -oz;
+            let tz = oy;
+            let l = (ty * ty + tz * tz).sqrt().max(1e-6);
+            (tx, ty / l, tz / l)
+        } else {
+            let tx = oz;
+            let ty = 0.0;
+            let tz = -ox;
+            let l = (tx * tx + tz * tz).sqrt().max(1e-6);
+            (tx / l, ty, tz / l)
+        };
+        let vx = oy * uz - oz * uy;
+        let vy = oz * ux - ox * uz;
+        let vz = ox * uy - oy * ux;
+
+        for k in 0..need_h {
+            h_counter += 1;
+            let (dx, dy, dz) = if need_h == 1 {
+                (ox, oy, oz)
+            } else if need_h == 2 {
+                let sign = if k == 0 { 1.0 } else { -1.0 };
+                let a = 0.78;
+                let b = 0.62 * sign;
+                if is_2d {
+                    (ox * a + ux * b, oy * a + uy * b, 0.35 * sign)
+                } else {
+                    (ox * a + ux * b, oy * a + uy * b, oz * a + uz * b)
+                }
+            } else {
+                // Methyl (-CH3) or -NH3+
+                let ang = (k as f64) * std::f64::consts::TAU / (need_h as f64);
+                let ca = ang.cos() * 0.68;
+                let sa = ang.sin() * 0.68;
+                let fwd = 0.73;
+                (
+                    ox * fwd + ux * ca + vx * sa,
+                    oy * fwd + uy * ca + vy * sa,
+                    oz * fwd + uz * ca + vz * sa,
+                )
+            };
+            let dlen = (dx * dx + dy * dy + dz * dz).sqrt().max(1e-6);
+            let hx = ax + (dx / dlen) * bond_len;
+            let hy = ay + (dy / dlen) * bond_len;
+            let hz = az + (dz / dlen) * bond_len;
+
+            let h_idx = mol.atoms.len();
+            let h_name = format!("H{}", h_counter);
+            let (_, h_mass) = element_properties("H");
+            mol.atoms.push(Atom {
+                index: h_idx,
+                original_name: h_name.clone(),
+                name: h_name,
+                element: "H".into(),
+                atomic_number: 1,
+                x: hx,
+                y: hy,
+                z: hz,
+                vis_x: 0.0,
+                vis_y: 0.0,
+                input_type: "H".into(),
+                formal_charge: 0,
+                degree: 1,
+                valence: 1.0,
+                is_aromatic: false,
+                in_ring: false,
+                ring_sizes: Vec::new(),
+                is_bridgehead: false,
+                cgenff_type: String::new(),
+                mass: h_mass,
+                partial_charge: 0.0,
+                charge_penalty: 0.0,
+                is_lone_pair: false,
+                lone_pair_spec: None,
+            });
+            mol.bonds.push(Bond {
+                index: mol.bonds.len(),
+                a: i,
+                b: h_idx,
+                input_order: BondOrder::Single,
+                kekule_order: BondOrder::Single,
+                is_aromatic: false,
+                in_ring: false,
+            });
+        }
+    }
 }
 
 pub fn sanitize_resname(raw: &str) -> String {

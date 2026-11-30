@@ -35,6 +35,7 @@ const state = {
   runtimeMode: 'api', // 'api' | 'wasm'
   wasmEngine: null,
   examples: [],
+  uploaded: [],
   activeExampleId: null,
   lastInput: { content: '', filename: 'ligand.mol2' },
   result: null,
@@ -193,6 +194,117 @@ function selectExample(ex) {
     el.classList.toggle('active', el.dataset.id === ex.id);
   });
   runParameterization(ex.content, `${ex.id}.${ex.format}`);
+}
+
+function splitUploadedRecords(content, filename) {
+  const lower = (filename || '').toLowerCase();
+  const trimmed = content.trim();
+  if (!trimmed) return [];
+
+  // Multi-molecule SDF (`$$$$` delimited)
+  if (lower.endsWith('.sdf') || lower.endsWith('.mol') || trimmed.includes('M  END')) {
+    const parts = trimmed.split(/\$\$\$\$/).map((s) => s.trim()).filter((s) => s.length > 0 && s.includes('M  END'));
+    if (parts.length > 0) {
+      return parts.map((rec, idx) => {
+        const firstLine = (rec.split(/\r?\n/)[0] || '').trim();
+        const name = firstLine || `${filename.replace(/\.[^.]+$/, '')}_${idx + 1}`;
+        const lines = rec.split(/\r?\n/);
+        const counts = lines[3] || '';
+        const natoms = parseInt(counts.slice(0, 3).trim(), 10) || 0;
+        return {
+          id: `up_${Date.now()}_${idx}`,
+          name,
+          subtitle: `${filename}${parts.length > 1 ? ` · #${idx + 1}/${parts.length}` : ''}`,
+          formula: natoms > 0 ? `${natoms} atoms` : 'SDF',
+          format: 'sdf',
+          filename,
+          content: `${rec}\n$$$$\n`,
+        };
+      });
+    }
+  }
+
+  // Multi-molecule MOL2 (`@<TRIPOS>MOLECULE`)
+  if (lower.endsWith('.mol2') || trimmed.includes('@<TRIPOS>MOLECULE')) {
+    const chunks = trimmed.split(/(?=@<TRIPOS>MOLECULE)/).map((s) => s.trim()).filter(Boolean);
+    if (chunks.length > 0) {
+      return chunks.map((rec, idx) => {
+        const lines = rec.split(/\r?\n/);
+        const name = (lines[1] || '').trim() || `${filename.replace(/\.[^.]+$/, '')}_${idx + 1}`;
+        return {
+          id: `up_${Date.now()}_${idx}`,
+          name,
+          subtitle: `${filename}${chunks.length > 1 ? ` · #${idx + 1}/${chunks.length}` : ''}`,
+          formula: 'MOL2',
+          format: 'mol2',
+          filename,
+          content: rec,
+        };
+      });
+    }
+  }
+
+  // Single PDB / generic upload
+  const baseName = (filename || 'Uploaded').replace(/\.[^.]+$/, '');
+  return [{
+    id: `up_${Date.now()}_0`,
+    name: baseName,
+    subtitle: filename || 'Uploaded structure',
+    formula: lower.endsWith('.pdb') ? 'PDB' : 'LIG',
+    format: lower.endsWith('.pdb') ? 'pdb' : 'mol2',
+    filename: filename || 'uploaded.mol2',
+    content: trimmed,
+  }];
+}
+
+function renderUploadedList() {
+  const section = document.getElementById('uploaded-section');
+  const list = document.getElementById('uploaded-list');
+  const label = document.getElementById('uploaded-label');
+  if (!section || !list) return;
+
+  if (state.uploaded.length === 0) {
+    section.classList.add('hidden');
+    list.innerHTML = '';
+    return;
+  }
+
+  section.classList.remove('hidden');
+  label.textContent = `Uploaded Ligands (${state.uploaded.length})`;
+  list.innerHTML = '';
+
+  for (const item of state.uploaded) {
+    const btn = document.createElement('button');
+    btn.className = 'ligand-item';
+    btn.dataset.id = item.id;
+    btn.classList.toggle('active', state.activeExampleId === item.id);
+    btn.innerHTML = `
+      <div class="lig-top">
+        <span class="lig-name">${escapeHtml(item.name)}</span>
+        <span class="lig-formula mono">${escapeHtml(item.formula)}</span>
+      </div>
+      <div class="lig-sub">${escapeHtml(item.subtitle)}</div>
+    `;
+    btn.addEventListener('click', () => selectUploaded(item));
+    list.appendChild(btn);
+  }
+}
+
+function selectUploaded(item) {
+  state.activeExampleId = item.id;
+  document.querySelectorAll('.ligand-item').forEach((el) => {
+    el.classList.toggle('active', el.dataset.id === item.id);
+  });
+  runParameterization(item.content, item.filename);
+}
+
+function handleUploadedStructure(content, filename) {
+  const records = splitUploadedRecords(content, filename);
+  if (records.length === 0) return;
+  // Prepend new records so they appear right at the top of the left sidebar
+  state.uploaded = [...records, ...state.uploaded];
+  renderUploadedList();
+  selectUploaded(records[0]);
 }
 
 async function runParameterization(content, filename) {
@@ -1499,16 +1611,21 @@ function bindUI() {
     const file = e.dataTransfer.files[0];
     if (file) {
       const txt = await file.text();
-      runParameterization(txt, file.name);
+      handleUploadedStructure(txt, file.name);
     }
   });
   fileInput.addEventListener('change', async () => {
     const file = fileInput.files[0];
     if (file) {
       const txt = await file.text();
-      runParameterization(txt, file.name);
+      handleUploadedStructure(txt, file.name);
       fileInput.value = '';
     }
+  });
+  document.getElementById('btn-clear-uploaded')?.addEventListener('click', () => {
+    state.uploaded = [];
+    renderUploadedList();
+    if (state.examples.length > 0) selectExample(state.examples[0]);
   });
 
   // Modals
@@ -1528,7 +1645,7 @@ function bindUI() {
     const txt = document.getElementById('paste-textarea').value.trim();
     if (!txt) return;
     document.getElementById('paste-modal').classList.add('hidden');
-    runParameterization(txt, 'pasted.mol2');
+    handleUploadedStructure(txt, 'pasted.mol2');
   });
 
   document.getElementById('btn-fetch-official').addEventListener('click', async (e) => {
