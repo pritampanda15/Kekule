@@ -514,6 +514,26 @@ html[data-theme="light"] .orb {
   font-weight: 600;
 }
 
+.attribution-note {
+  margin-top: 6px;
+  padding-top: 7px;
+  border-top: 0.5px solid var(--border);
+  font-size: 9.5px;
+  line-height: 1.38;
+  color: var(--text-tertiary);
+}
+
+.attribution-note a,
+.modal-desc a {
+  color: var(--blue);
+  text-decoration: none;
+}
+
+.attribution-note a:hover,
+.modal-desc a:hover {
+  text-decoration: underline;
+}
+
 /* Center Stage */
 .center-stage {
   display: flex;

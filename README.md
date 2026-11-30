@@ -113,7 +113,16 @@ cargo test --workspace
 
 ---
 
-## License & Clean-Room Attribution
+## License, Attribution & Citations
 
-- **Code & Web App:** Released under the [MIT License](LICENSE).
-- **Clean-Room Implementation:** Built strictly from published peer-reviewed algorithms (Vanommeslaeghe & MacKerell, *J. Chem. Inf. Model.* 2012, Parts I & II) and compatible with the publicly distributed CHARMM36 force-field files from the MacKerell Lab (University of Maryland), which users fetch directly at runtime.
+- **Kekulé Software (Rust Engine, CLI, WASM & Web UI):** Released under the **[MIT License](LICENSE)**.
+- **CHARMM36 / CGenFF 5.0 Force-Field Data:** The public topology and parameter files (`top_all36_cgenff.rtf` and `par_all36_cgenff.prm`) are **not** included in this git repository and are **not** covered by the MIT License. They are developed and maintained by the **MacKerell Lab (University of Maryland School of Pharmacy)** ([mackerell.umaryland.edu/charmm_ff.shtml](https://mackerell.umaryland.edu/charmm_ff.shtml)) and are fetched at runtime (`kekule fetch-toppar`) or during academic demo deployment on GitHub Pages.
+  - **Academic / non-profit users:** Free for academic research with citation of the original publications below.
+  - **Commercial users:** Please verify licensing terms for CHARMM36/CGenFF parameter files directly with the MacKerell Lab / SilcsBio LLC, or supply your own licensed/open parameter files.
+
+### References
+If you use Kekulé with the CHARMM36 / CGenFF 5.0 parameter files, please cite:
+1. K. Vanommeslaeghe, E. Hatcher, C. Acharya, S. Kundu, S. Zhong, J. Shim, E. Darian, O. Guvench, P. Lopes, I. Vorobyov, and A. D. MacKerell Jr., *J. Comput. Chem.* **2010**, 31, 671–690 (`10.1002/jcc.21367`).
+2. K. Vanommeslaeghe and A. D. MacKerell Jr., *J. Chem. Inf. Model.* **2012**, 52, 3144–3154 & 3155–3168 (Parts I & II).
+3. W. Yu, X. He, K. Vanommeslaeghe, and A. D. MacKerell Jr., *J. Comput. Chem.* **2012**, 33, 2451–2468 (`10.1002/jcc.23067`).
+4. A. Croitoru, A. Kumar, J.-C. Lambry, J. Lee, S. Sharif, W. Yu, A. D. MacKerell Jr., and A. Aleksandrov, *J. Chem. Theory Comput.* **2025**, 21, 3044–3065 (`10.1021/acs.jctc.5c00046`).
