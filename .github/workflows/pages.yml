@@ -1,0 +1,58 @@
+name: Deploy Kekulé Web (WASM) to GitHub Pages
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust with wasm32 target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Install wasm-pack
+        uses: jetli/wasm-pack-action@v0.4.0
+
+      - name: Build kekule-wasm
+        run: wasm-pack build crates/kekule-wasm --target web --release --out-dir ../../_site/pkg
+
+      - name: Assemble static site
+        run: |
+          mkdir -p _site
+          cp crates/kekule-web/assets/index.html _site/index.html
+          cp crates/kekule-web/assets/styles.css _site/styles.css
+          cp crates/kekule-web/assets/app.js _site/app.js
+          cp assets/kekule-logo.png _site/logo.png
+          rm -f _site/pkg/.gitignore
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

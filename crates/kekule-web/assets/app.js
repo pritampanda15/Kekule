@@ -1,5 +1,5 @@
-/* Kekulé Studio · Apple-Design 7-Stage Motion Graphics Engine (3D + 2D Skeletal Diagram)
- * Connected live to the pure-Rust kekule-core parameterization backend.
+/* Kekulé · 7-Stage Motion Graphics Engine (3D + 2D Skeletal Diagram)
+ * Supports both native local server (kekule-web) and 100% client-side Rust WebAssembly (GitHub Pages).
  */
 
 const STAGE_DURATION_MS = 1450; // per stage at 1.0x speed
@@ -32,6 +32,8 @@ const ELEMENT_COLORS_LIGHT = {
 };
 
 const state = {
+  runtimeMode: 'api', // 'api' | 'wasm'
+  wasmEngine: null,
   examples: [],
   activeExampleId: null,
   lastInput: { content: '', filename: 'ligand.mol2' },
@@ -74,14 +76,39 @@ const fourierCanvas = document.getElementById('fourier-canvas');
 const fctx = fourierCanvas.getContext('2d');
 const tooltipEl = document.getElementById('atom-tooltip');
 
-// Initialize
+// Initialize (auto-detects local kekule-web server vs static GitHub Pages WASM runtime)
 window.addEventListener('DOMContentLoaded', async () => {
   bindUI();
   resizeCanvas();
   window.addEventListener('resize', resizeCanvas);
+  await initRuntime();
   await Promise.all([loadForceFieldStats(), loadExamples()]);
   requestAnimationFrame(renderLoop);
 });
+
+async function initRuntime() {
+  // Check if local Rust HTTP API is available
+  try {
+    const probe = await fetch('./api/forcefield');
+    const ct = probe.headers.get('content-type') || '';
+    if (probe.ok && ct.includes('application/json')) {
+      state.runtimeMode = 'api';
+      return;
+    }
+  } catch (_) {}
+
+  // Fall back seamlessly to 100% client-side Rust WebAssembly (GitHub Pages!)
+  try {
+    const wasmMod = await import('./pkg/kekule_wasm.js');
+    await wasmMod.default();
+    state.wasmEngine = new wasmMod.KekuleWasm();
+    state.runtimeMode = 'wasm';
+    const fetchBtn = document.getElementById('btn-fetch-official');
+    if (fetchBtn) fetchBtn.style.display = 'none';
+  } catch (err) {
+    console.error('Failed to initialize Kekulé WASM engine:', err);
+  }
+}
 
 function resizeCanvas() {
   const rect = canvas.parentElement.getBoundingClientRect();
@@ -93,10 +120,16 @@ function resizeCanvas() {
 
 async function loadForceFieldStats() {
   try {
-    const res = await fetch('/api/forcefield');
-    const stats = await res.json();
+    let stats;
+    if (state.runtimeMode === 'wasm' && state.wasmEngine) {
+      stats = JSON.parse(state.wasmEngine.forcefield_stats_json());
+    } else {
+      const res = await fetch('./api/forcefield');
+      stats = await res.json();
+    }
+    const modeSuffix = state.runtimeMode === 'wasm' ? ' · WASM' : '';
     document.getElementById('ff-stats-text').textContent =
-      `${stats.resi_count} RESI · ${stats.dihedral_group_count} Dihedrals`;
+      `${stats.resi_count} RESI · ${stats.dihedral_group_count} Dihedrals${modeSuffix}`;
     document.getElementById('ff-stats-pill').title =
       `${stats.source_label}: ${stats.mass_count} MASS, ${stats.resi_count} RESI, ${stats.bond_count} bonds, ${stats.angle_count} angles, ${stats.dihedral_term_count} dihedral terms`;
   } catch (e) {
@@ -105,8 +138,12 @@ async function loadForceFieldStats() {
 }
 
 async function loadExamples() {
-  const res = await fetch('/api/examples');
-  state.examples = await res.json();
+  if (state.runtimeMode === 'wasm' && state.wasmEngine) {
+    state.examples = JSON.parse(state.wasmEngine.examples_json());
+  } else {
+    const res = await fetch('./api/examples');
+    state.examples = await res.json();
+  }
   const list = document.getElementById('ligand-list');
   list.innerHTML = '';
 
@@ -141,15 +178,24 @@ function selectExample(ex) {
 async function runParameterization(content, filename) {
   state.lastInput = { content, filename };
   try {
-    const res = await fetch('/api/parameterize', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content, filename }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      alert(data.error || 'Failed to parameterize ligand');
-      return;
+    let data;
+    if (state.runtimeMode === 'wasm' && state.wasmEngine) {
+      const t0 = performance.now();
+      const jsonStr = state.wasmEngine.parameterize(content, filename);
+      const elapsedUs = Math.max(10, Math.round((performance.now() - t0) * 1000));
+      data = JSON.parse(jsonStr);
+      data.total_duration_us = elapsedUs;
+    } else {
+      const res = await fetch('./api/parameterize', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content, filename }),
+      });
+      data = await res.json();
+      if (!res.ok) {
+        alert(data.error || 'Failed to parameterize ligand');
+        return;
+      }
     }
     state.result = data;
     state.highlightedDihedral = pickFeaturedDihedral(data);
@@ -162,6 +208,7 @@ async function runParameterization(content, filename) {
     renderExportCode(data);
     startChoreography();
   } catch (err) {
+    alert(String(err));
     console.error(err);
   }
 }
@@ -969,8 +1016,8 @@ function drawAtoms2DSkeletal(proj, mol, stage, prog, pal) {
 
     ctx.textAlign = 'center';
     ctx.font = isH
-      ? '600 10.5px -apple-system, sans-serif'
-      : '700 13.5px -apple-system, sans-serif';
+      ? '600 10.5px system-ui, sans-serif'
+      : '700 13.5px system-ui, sans-serif';
     ctx.fillStyle = a.is_lone_pair ? pal.canvasAccentPurple : baseCol;
     const sym = a.is_lone_pair ? a.name : isHovered ? a.name : a.element;
     ctx.fillText(sym, p.sx, p.sy + (isH ? 3.5 : 4.8));
@@ -1081,7 +1128,7 @@ function drawAtoms3DSpheres(proj, mol, stage, prog, pal) {
 
     if (state.showLabels && (a.element !== 'H' || a.index === state.hoveredAtomIdx || a.is_lone_pair)) {
       ctx.textAlign = 'center';
-      ctx.font = '700 9.5px -apple-system, sans-serif';
+      ctx.font = '700 9.5px system-ui, sans-serif';
       ctx.fillStyle = '#ffffff';
       ctx.fillText(a.name, p.sx, p.sy + 3.2);
 
@@ -1268,7 +1315,7 @@ function bindUI() {
     startChoreography();
   });
 
-  // Apple Dark / Light Theme Segmented Switch
+  // Dark / Light Theme Segmented Switch
   document.querySelectorAll('#theme-control .seg-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       document.querySelectorAll('#theme-control .seg-btn').forEach((b) => b.classList.remove('active'));
@@ -1470,7 +1517,7 @@ function bindUI() {
     btn.disabled = true;
     btn.textContent = 'Downloading official CHARMM36 toppar…';
     try {
-      const res = await fetch('/api/forcefield/fetch-official', { method: 'POST' });
+      const res = await fetch('./api/forcefield/fetch-official', { method: 'POST' });
       const data = await res.json();
       if (!res.ok) {
         alert(data.error || 'Download failed');
@@ -1496,14 +1543,20 @@ function bindUI() {
       alert('Please choose an RTF and/or PRM file.');
       return;
     }
-    const res = await fetch('/api/forcefield/load', {
+    const label = [rtfFile?.name, prmFile?.name].filter(Boolean).join(' + ') || 'Custom Toppar';
+    if (state.runtimeMode === 'wasm' && state.wasmEngine) {
+      state.wasmEngine.load_custom_forcefield(label, rtf, prm);
+      await loadForceFieldStats();
+      document.getElementById('ff-modal').classList.add('hidden');
+      if (state.lastInput.content) {
+        runParameterization(state.lastInput.content, state.lastInput.filename);
+      }
+      return;
+    }
+    const res = await fetch('./api/forcefield/load', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        label: [rtfFile?.name, prmFile?.name].filter(Boolean).join(' + '),
-        rtf,
-        prm,
-      }),
+      body: JSON.stringify({ label, rtf, prm }),
     });
     if (res.ok) {
       await loadForceFieldStats();

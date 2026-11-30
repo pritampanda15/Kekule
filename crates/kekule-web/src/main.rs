@@ -23,12 +23,12 @@ const LOGO_PNG: &[u8] = include_bytes!("../../../assets/kekule-logo.png");
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "kekule-studio",
+    name = "kekule-web",
     version,
-    about = "Kekulé Studio: Apple-design interactive motion-graphics studio for CHARMM36-compatible ligand parameterization"
+    about = "Kekulé Web: Interactive 3D/2D motion-graphics interface for CHARMM36-compatible ligand parameterization"
 )]
 struct Cli {
-    /// Port to bind the local studio server
+    /// Port to bind the local web server
     #[arg(short, long, default_value_t = 8787)]
     port: u16,
 
@@ -100,7 +100,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let addr = SocketAddr::from(([127, 0, 0, 1], cli.port));
     println!(
-        "Kekulé Studio running at http://{} ({} MASS, {} RESI, {} bonds, {} angles, {} dihedral groups)",
+        "Kekulé Web running at http://{} ({} MASS, {} RESI, {} bonds, {} angles, {} dihedral groups)",
         addr,
         stats.mass_count,
         stats.resi_count,

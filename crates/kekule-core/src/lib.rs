@@ -7,10 +7,11 @@ pub mod forcefield;
 pub mod graph;
 pub mod resonance;
 pub mod rings;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod toppar;
 pub mod writers;
 
-use analogy::{assign_bonded_parameters, BondedParameters};
+use analogy::{assign_bonded_parameters_cached, AnalogyCache, BondedParameters};
 use atom_typing::{assign_atom_types_and_lone_pairs, AtomTypingSummary};
 use bci::{assign_bci_charges, BciModel, ChargeSummary};
 use forcefield::{ForceField, ForceFieldStats};
@@ -18,8 +19,32 @@ use graph::{parse_molecule, Molecule, ParseError};
 use resonance::{perceive_resonance_and_kekulize, ResonanceSummary};
 use rings::{perceive_rings, Ring};
 use serde::{Deserialize, Serialize};
-use std::time::Instant;
-use writers::{generate_all_outputs, GeneratedOutputs};
+use writers::{generate_all_outputs, write_gromacs_itp, GeneratedOutputs};
+
+struct Timer {
+    #[cfg(not(target_arch = "wasm32"))]
+    start: std::time::Instant,
+}
+
+impl Timer {
+    fn now() -> Self {
+        Self {
+            #[cfg(not(target_arch = "wasm32"))]
+            start: std::time::Instant::now(),
+        }
+    }
+
+    fn elapsed_us(&self) -> u64 {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.start.elapsed().as_micros() as u64
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            0
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StageTiming {
@@ -46,9 +71,20 @@ pub struct ParameterizationResult {
     pub forcefield_stats: ForceFieldStats,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct BatchItemStats {
+    pub atoms: u64,
+    pub bonds: u64,
+    pub rings: u64,
+    pub lph_sites: u64,
+    pub dihedrals: u64,
+    pub output_bytes: u64,
+}
+
 pub struct KekuleEngine {
     pub forcefield: ForceField,
     pub bci_model: BciModel,
+    pub analogy_cache: AnalogyCache,
 }
 
 impl KekuleEngine {
@@ -58,11 +94,13 @@ impl KekuleEngine {
         Self {
             forcefield,
             bci_model,
+            analogy_cache: AnalogyCache::new(),
         }
     }
 
     /// Auto-load official cached CHARMM36 CGenFF toppar (`~/.cache/kekule/toppar/`)
     /// if present, otherwise fall back gracefully to the built-in core library.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn auto_load() -> Self {
         if let Some(cached) = toppar::find_cached_official_toppar() {
             if let (Ok(rtf), Ok(prm)) = (
@@ -88,6 +126,7 @@ impl KekuleEngine {
         Self {
             forcefield,
             bci_model,
+            analogy_cache: AnalogyCache::new(),
         }
     }
 
@@ -111,25 +150,55 @@ impl KekuleEngine {
                 Self {
                     forcefield,
                     bci_model,
+                    analogy_cache: AnalogyCache::new(),
                 }
             }
         }
     }
 
-    /// Execute the full 7-stage CGenFF parameterization pipeline in pure Rust
+    /// High-throughput full 7-stage parameterization for million-molecule screening & benchmarks.
+    pub fn parameterize_batch_sdf(
+        &self,
+        sdf_record: &str,
+        emit_itp: bool,
+    ) -> Result<BatchItemStats, ParseError> {
+        let mut mol = graph::parse_sdf(sdf_record)?;
+        graph::sanitize_molecule(&mut mol);
+        let mut rings = perceive_rings(&mut mol);
+        perceive_resonance_and_kekulize(&mut mol, &mut rings);
+        let typing = assign_atom_types_and_lone_pairs(&mut mol, &self.forcefield);
+        let _charges = assign_bci_charges(&mut mol, &self.bci_model);
+        let bonded =
+            assign_bonded_parameters_cached(&mol, &self.forcefield, Some(&self.analogy_cache));
+        let output_bytes = if emit_itp {
+            write_gromacs_itp(&mol, &bonded).len() as u64
+        } else {
+            0
+        };
+        Ok(BatchItemStats {
+            atoms: mol.atoms.len() as u64,
+            bonds: mol.bonds.len() as u64,
+            rings: rings.len() as u64,
+            lph_sites: typing.lone_pairs.len() as u64,
+            dihedrals: bonded.dihedrals.len() as u64,
+            output_bytes,
+        })
+    }
+
+    /// Execute the full 7-stage parameterization pipeline in pure Rust
     /// and return rich stage-by-stage telemetry + all 6 forcefield output files.
     pub fn parameterize(
         &self,
         input: &str,
         filename: Option<&str>,
     ) -> Result<ParameterizationResult, ParseError> {
-        let total_start = Instant::now();
+        let total_start = Timer::now();
         let mut stages = Vec::with_capacity(7);
 
         // Stage 1: Molecular Graph Parser & Sanitizer (`readmol2`)
-        let t1 = Instant::now();
+        let t1 = Timer::now();
         let mut mol = parse_molecule(input, filename)?;
-        let d1 = t1.elapsed().as_micros() as u64;
+        let d1 = t1.elapsed_us();
         stages.push(StageTiming {
             stage: 1,
             key: "readmol2".into(),
@@ -163,9 +232,9 @@ impl KekuleEngine {
         });
 
         // Stage 2: Ring Perception (`ringper`)
-        let t2 = Instant::now();
+        let t2 = Timer::now();
         let mut rings = perceive_rings(&mut mol);
-        let d2 = t2.elapsed().as_micros() as u64;
+        let d2 = t2.elapsed_us();
         let fused_count = rings.iter().filter(|r| !r.fused_with.is_empty()).count();
         stages.push(StageTiming {
             stage: 2,
@@ -185,9 +254,9 @@ impl KekuleEngine {
         });
 
         // Stage 3: Kekulization, Resonance & Aromaticity (`resonance`)
-        let t3 = Instant::now();
+        let t3 = Timer::now();
         let resonance = perceive_resonance_and_kekulize(&mut mol, &mut rings);
-        let d3 = t3.elapsed().as_micros() as u64;
+        let d3 = t3.elapsed_us();
         stages.push(StageTiming {
             stage: 3,
             key: "resonance".into(),
@@ -206,10 +275,10 @@ impl KekuleEngine {
                 .collect(),
         });
 
-        // Stage 4: Rule-Based CGenFF Atom Typing + Halogen σ-Hole Lone Pairs
-        let t4 = Instant::now();
+        // Stage 4: Rule-Based Atom Typing + Halogen σ-Hole Lone Pairs
+        let t4 = Timer::now();
         let atom_typing = assign_atom_types_and_lone_pairs(&mut mol, &self.forcefield);
-        let d4 = t4.elapsed().as_micros() as u64;
+        let d4 = t4.elapsed_us();
         let mut unique_types: Vec<String> = mol
             .atoms
             .iter()
@@ -221,7 +290,7 @@ impl KekuleEngine {
             stage: 4,
             key: "atomtype".into(),
             title: "Atom Typing & σ-Hole LPH".into(),
-            subtitle: "rule-tree · CGenFF MASS & collinear virtual sites".into(),
+            subtitle: "rule-tree · MASS types & collinear virtual sites".into(),
             duration_us: d4,
             highlight: format!(
                 "{} unique types · {} halogen LPH site(s)",
@@ -241,9 +310,9 @@ impl KekuleEngine {
         });
 
         // Stage 5: Bond-Charge-Increment (BCI) Partial Charges + Charge Penalties
-        let t5 = Instant::now();
+        let t5 = Timer::now();
         let charges = assign_bci_charges(&mut mol, &self.bci_model);
-        let d5 = t5.elapsed().as_micros() as u64;
+        let d5 = t5.elapsed_us();
         stages.push(StageTiming {
             stage: 5,
             key: "bci".into(),
@@ -262,9 +331,10 @@ impl KekuleEngine {
         });
 
         // Stage 6: Bonded Parameter Lookup & Two-Tier Analogy Search (`paranalogy`)
-        let t6 = Instant::now();
-        let bonded = assign_bonded_parameters(&mol, &self.forcefield);
-        let d6 = t6.elapsed().as_micros() as u64;
+        let t6 = Timer::now();
+        let bonded =
+            assign_bonded_parameters_cached(&mol, &self.forcefield, Some(&self.analogy_cache));
+        let d6 = t6.elapsed_us();
         stages.push(StageTiming {
             stage: 6,
             key: "paranalogy".into(),
@@ -297,9 +367,9 @@ impl KekuleEngine {
         });
 
         // Stage 7: Multi-Format Forcefield Export
-        let t7 = Instant::now();
+        let t7 = Timer::now();
         let outputs = generate_all_outputs(&mol, &rings, &bonded, charges.max_charge_penalty);
-        let d7 = t7.elapsed().as_micros() as u64;
+        let d7 = t7.elapsed_us();
         stages.push(StageTiming {
             stage: 7,
             key: "export".into(),
@@ -309,12 +379,15 @@ impl KekuleEngine {
             highlight: "6 simulation-ready files generated".into(),
             details: vec![
                 format!("CHARMM .str: {} lines", outputs.charmm_str.lines().count()),
-                format!("GROMACS .itp (funct 5 UB + funct 9 + vsites2): {} lines", outputs.gromacs_itp.lines().count()),
+                format!(
+                    "GROMACS .itp (funct 5 UB + funct 9 + vsites2): {} lines",
+                    outputs.gromacs_itp.lines().count()
+                ),
                 format!("OpenMM .xml: {} lines", outputs.openmm_xml.lines().count()),
             ],
         });
 
-        let total_duration_us = total_start.elapsed().as_micros() as u64;
+        let total_duration_us = total_start.elapsed_us();
 
         Ok(ParameterizationResult {
             molecule: mol,

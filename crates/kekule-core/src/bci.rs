@@ -3,6 +3,7 @@ use crate::forcefield::ForceField;
 use crate::graph::Molecule;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::RwLock;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct BciKey {
@@ -57,10 +58,10 @@ pub struct ChargeSummary {
 
 /// Fitted Bond-Charge-Increment (BCI) model derived mathematically from `top_all36_cgenff.rtf`
 /// via regularized sparse least squares: (A^T A + λI) b = A^T (q_rtf - q_formal).
-#[derive(Debug, Clone)]
 pub struct BciModel {
     pub increments: HashMap<BciKey, f64>,
     pub training_rms: f64,
+    lookup_cache: RwLock<HashMap<(String, String, u8), (f64, f64, String)>>,
 }
 
 impl BciModel {
@@ -197,6 +198,7 @@ impl BciModel {
             return Self {
                 increments: HashMap::new(),
                 training_rms: 0.0,
+                lookup_cache: RwLock::new(HashMap::new()),
             };
         }
 
@@ -282,6 +284,7 @@ impl BciModel {
         Self {
             increments,
             training_rms,
+            lookup_cache: RwLock::new(HashMap::new()),
         }
     }
 
@@ -301,6 +304,17 @@ impl BciModel {
             );
         }
 
+        // Check memoization cache for unseen bond pairs (massive speedup across 1M+ molecules)
+        let cache_key = (
+            exact_key.type_a.clone(),
+            exact_key.type_b.clone(),
+            exact_key.order,
+        );
+        if let Some((val, pen, label)) = self.lookup_cache.read().unwrap().get(&cache_key).cloned()
+        {
+            return (sign * val, pen, label);
+        }
+
         // Try same atom types with alternate Kekulé order (important in aromatic rings where 1 and 2 alternate)
         for alt_order in [1u8, 2u8, 3u8] {
             if alt_order == order {
@@ -308,14 +322,16 @@ impl BciModel {
             }
             let (alt_key, alt_sign) = BciKey::canonical(type_a, type_b, alt_order);
             if let Some(&val) = self.increments.get(&alt_key) {
-                return (
-                    alt_sign * val,
+                let res = (
+                    alt_sign * sign * val,
                     1.5,
                     format!(
                         "{}-{}:{} (order-analog)",
                         alt_key.type_a, alt_key.type_b, alt_key.order
                     ),
                 );
+                self.lookup_cache.write().unwrap().insert(cache_key, res.clone());
+                return (sign * res.0, res.1, res.2);
             }
         }
 
@@ -326,17 +342,17 @@ impl BciModel {
 
         for (k, &v) in &self.increments {
             let ord_pen = if k.order == order { 0.0 } else { 4.0 };
-            // Direct orientation
-            let p_dir =
-                atom_type_penalty(type_a, &k.type_a) + atom_type_penalty(type_b, &k.type_b) + ord_pen;
+            let p_dir = atom_type_penalty(&exact_key.type_a, &k.type_a)
+                + atom_type_penalty(&exact_key.type_b, &k.type_b)
+                + ord_pen;
             if p_dir < best_pen {
                 best_pen = p_dir;
                 best_val = v;
                 best_label = format!("{}-{}:{} (analog)", k.type_a, k.type_b, k.order);
             }
-            // Reversed orientation
-            let p_rev =
-                atom_type_penalty(type_a, &k.type_b) + atom_type_penalty(type_b, &k.type_a) + ord_pen;
+            let p_rev = atom_type_penalty(&exact_key.type_a, &k.type_b)
+                + atom_type_penalty(&exact_key.type_b, &k.type_a)
+                + ord_pen;
             if p_rev < best_pen {
                 best_pen = p_rev;
                 best_val = -v;
@@ -344,15 +360,19 @@ impl BciModel {
             }
         }
 
-        if best_pen < 48.0 {
+        let canon_res = if best_pen < 48.0 {
             (best_val, best_pen, best_label)
         } else {
-            // Pauling electronegativity fallback for exotic pairs
-            let en_a = type_electronegativity(type_a);
-            let en_b = type_electronegativity(type_b);
+            let en_a = type_electronegativity(&exact_key.type_a);
+            let en_b = type_electronegativity(&exact_key.type_b);
             let est = ((en_b - en_a) * 0.14).clamp(-0.35, 0.35);
             (est, 45.0, best_label)
-        }
+        };
+        self.lookup_cache
+            .write()
+            .unwrap()
+            .insert(cache_key, canon_res.clone());
+        (sign * canon_res.0, canon_res.1, canon_res.2)
     }
 }
 

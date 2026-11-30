@@ -1,14 +1,14 @@
 [package]
-name = "kekule-studio"
+name = "kekule-web"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Apple-design interactive motion-graphics Studio for Kekulé ligand parameterization"
+description = "Interactive 3D/2D motion-graphics web server for Kekulé ligand parameterization"
 
 [[bin]]
-name = "kekule-studio"
+name = "kekule-web"
 path = "src/main.rs"
 
 [dependencies]

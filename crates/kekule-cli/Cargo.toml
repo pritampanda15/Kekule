@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "High-throughput offline CLI for Kekulé ligand parameterization"
+description = "High-throughput offline CLI and million-molecule benchmarker for Kekulé"
 
 [[bin]]
 name = "kekule"
@@ -16,3 +16,4 @@ kekule-core.workspace = true
 clap.workspace = true
 serde_json.workspace = true
 rayon.workspace = true
+flate2.workspace = true

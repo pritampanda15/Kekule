@@ -3,12 +3,12 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Kekulé Studio · Rust Forcefield Engine</title>
-  <link rel="icon" type="image/png" href="/logo.png" />
-  <link rel="stylesheet" href="/styles.css" />
+  <title>Kekulé · Pure-Rust Forcefield Engine</title>
+  <link rel="icon" type="image/png" href="./logo.png" />
+  <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
-  <!-- Ambient Apple Mesh Gradient Backdrop -->
+  <!-- Ambient Mesh Gradient Backdrop -->
   <div class="ambient-bg" aria-hidden="true">
     <div class="orb orb-1"></div>
     <div class="orb orb-2"></div>
@@ -16,19 +16,14 @@
   </div>
 
   <div class="app-shell">
-    <!-- macOS Unified Glass Toolbar -->
+    <!-- Unified Glass Toolbar -->
     <header class="toolbar glass">
       <div class="toolbar-left">
-        <div class="traffic-lights" aria-hidden="true">
-          <span class="tl tl-red"></span>
-          <span class="tl tl-yellow"></span>
-          <span class="tl tl-green"></span>
-        </div>
         <div class="brand">
-          <img src="/logo.png" alt="Kekulé" class="brand-logo" />
+          <img src="./logo.png" alt="Kekulé" class="brand-logo" />
           <div>
-            <div class="brand-title">Kekulé Studio</div>
-            <div class="brand-sub">Pure Rust 7-Stage Forcefield Engine</div>
+            <div class="brand-title">Kekulé</div>
+            <div class="brand-sub">Pure-Rust 7-Stage Forcefield Engine</div>
           </div>
         </div>
       </div>
@@ -40,7 +35,7 @@
           <button class="seg-btn" data-speed="2.0">2×</button>
           <button class="seg-btn" data-speed="0">Instant</button>
         </div>
-        <button class="apple-btn primary" id="btn-replay" title="Replay 7-stage conversion choreography">
+        <button class="ui-btn primary" id="btn-replay" title="Replay 7-stage conversion choreography">
           <svg viewBox="0 0 20 20" fill="currentColor" width="14" height="14">
             <path d="M4.5 10a5.5 5.5 0 1 1 1.6 3.9l1.1-1.1A4 4 0 1 0 6 10h2.2l-3 3.2L2.2 10H4.5z"/>
           </svg>
@@ -49,11 +44,11 @@
       </div>
 
       <div class="toolbar-right">
-        <div class="ff-pill" id="ff-stats-pill" title="Loaded CHARMM36 CGenFF Force Field">
+        <div class="ff-pill" id="ff-stats-pill" title="Loaded CHARMM36 Force Field">
           <span class="pulse-dot"></span>
-          <span id="ff-stats-text">Loading FF…</span>
+          <span id="ff-stats-text">Loading Engine…</span>
         </div>
-        <button class="apple-btn ghost" id="btn-load-ff" title="Load official top_all36_cgenff.rtf &amp; par_all36_cgenff.prm">
+        <button class="ui-btn ghost" id="btn-load-ff" title="Load official top_all36_cgenff.rtf &amp; par_all36_cgenff.prm">
           Load RTF/PRM
         </button>
         <div class="segmented-control theme-switch" id="theme-control" role="group" aria-label="Appearance">
@@ -63,7 +58,7 @@
       </div>
     </header>
 
-    <!-- Main 3-Column macOS Studio Workspace -->
+    <!-- Main 3-Column Workspace -->
     <main class="workspace">
       <!-- Left Sidebar: Ligands & File Drop -->
       <aside class="sidebar glass">
@@ -78,9 +73,9 @@
               </svg>
             </div>
             <div class="drop-title">Drop .mol2, .sdf, or .pdb</div>
-            <div class="drop-sub">or click to browse · zero server upload</div>
+            <div class="drop-sub">or click to browse · 100% local in Rust</div>
           </div>
-          <button class="apple-btn subtle full-width" id="btn-paste-modal">Paste Structure Text…</button>
+          <button class="ui-btn subtle full-width" id="btn-paste-modal">Paste Structure Text…</button>
         </div>
 
         <div class="sidebar-section flex-grow">
@@ -170,11 +165,11 @@
         <div class="tab-panel active" id="tab-atoms">
           <div class="summary-chips" id="atom-summary-chips"></div>
           <div class="table-wrap">
-            <table class="apple-table">
+            <table class="data-table">
               <thead>
                 <tr>
                   <th>Atom</th>
-                  <th>CGenFF Type</th>
+                  <th>Atom Type</th>
                   <th class="num">Charge (e)</th>
                   <th class="num">Penalty</th>
                 </tr>
@@ -208,8 +203,8 @@
           <div class="export-actions">
             <span class="export-meta mono" id="export-meta">—</span>
             <div class="btn-group">
-              <button class="apple-btn subtle sm" id="btn-copy-out">Copy</button>
-              <button class="apple-btn primary sm" id="btn-dl-out">Download</button>
+              <button class="ui-btn subtle sm" id="btn-copy-out">Copy</button>
+              <button class="ui-btn primary sm" id="btn-dl-out">Download</button>
             </div>
           </div>
           <pre class="code-viewer mono" id="code-viewer"></pre>
@@ -227,8 +222,8 @@
       </div>
       <textarea id="paste-textarea" class="mono" rows="12" placeholder="Paste TRIPOS .mol2, V2000 .sdf, or .pdb content here…"></textarea>
       <div class="modal-footer">
-        <button class="apple-btn ghost" data-close="paste-modal">Cancel</button>
-        <button class="apple-btn primary" id="btn-run-paste">Parameterize</button>
+        <button class="ui-btn ghost" data-close="paste-modal">Cancel</button>
+        <button class="ui-btn primary" id="btn-run-paste">Parameterize</button>
       </div>
     </div>
   </div>
@@ -237,14 +232,14 @@
   <div class="modal-backdrop hidden" id="ff-modal">
     <div class="modal-card glass">
       <div class="modal-header">
-        <h3>Load Official CHARMM36 CGenFF Toppar</h3>
+        <h3>Load Official CHARMM36 Toppar</h3>
         <button class="modal-close" data-close="ff-modal">×</button>
       </div>
       <p class="modal-desc">
-        Download the public MacKerell Lab CHARMM36 toppar (<code>top_all36_cgenff.rtf</code> &amp; <code>par_all36_cgenff.prm</code>) automatically into your local cache, or pick local files below.
-        Kekulé will re-fit the sparse least-squares BCI charge matrix across all 500+ residues and index all 29,000+ dihedrals in milliseconds.
+        Pick local public MacKerell Lab CHARMM36 toppar files (<code>top_all36_cgenff.rtf</code> &amp; <code>par_all36_cgenff.prm</code>) below—or download them automatically when running locally via <code>kekule-web</code>.
+        Kekulé will re-fit the sparse least-squares BCI charge matrix across all residues and index all 29,000+ dihedrals in milliseconds.
       </p>
-      <button class="apple-btn primary full-width" id="btn-fetch-official">
+      <button class="ui-btn primary full-width" id="btn-fetch-official">
         Download &amp; Load Official Public CHARMM36 Toppar
       </button>
       <div class="file-pickers">
@@ -258,12 +253,12 @@
         </label>
       </div>
       <div class="modal-footer">
-        <button class="apple-btn ghost" data-close="ff-modal">Cancel</button>
-        <button class="apple-btn primary" id="btn-apply-ff">Load &amp; Refit BCI</button>
+        <button class="ui-btn ghost" data-close="ff-modal">Cancel</button>
+        <button class="ui-btn primary" id="btn-apply-ff">Load &amp; Refit BCI</button>
       </div>
     </div>
   </div>
 
-  <script src="/app.js"></script>
+  <script type="module" src="./app.js"></script>
 </body>
 </html>

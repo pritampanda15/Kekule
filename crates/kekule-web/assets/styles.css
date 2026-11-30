@@ -1,8 +1,8 @@
 :root {
-  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Helvetica Neue", system-ui, sans-serif;
+  --font-sans: system-ui, "Inter", "Helvetica Neue", sans-serif;
   --font-mono: "SF Mono", ui-monospace, Menlo, Monaco, "Cascadia Mono", monospace;
 
-  /* Apple System Palette — Dark Mode (Pro Obsidian Glass) */
+  /* Color Palette — Dark Mode (Pro Obsidian Glass) */
   --bg: #07080c;
   --surface: rgba(24, 26, 34, 0.68);
   --surface-strong: rgba(38, 41, 54, 0.88);
@@ -35,7 +35,7 @@
 }
 
 html[data-theme="light"] {
-  /* Apple Sequoia Frost / Alabaster Paper Studio */
+  /* Light Mode (Alabaster Frost) */
   --bg: #f2f4f9;
   --surface: rgba(255, 255, 255, 0.84);
   --surface-strong: #ffffff;
@@ -165,7 +165,7 @@ html[data-theme="light"] .orb {
   gap: 12px;
 }
 
-/* macOS Toolbar */
+/* Unified Toolbar */
 .toolbar {
   height: 56px;
   border-radius: var(--radius-lg);
@@ -224,7 +224,7 @@ html[data-theme="light"] .orb {
   color: var(--text-secondary);
 }
 
-/* Apple Segmented Control */
+/* Segmented Control */
 .segmented-control {
   display: inline-flex;
   background: rgba(120, 120, 128, 0.16);
@@ -263,8 +263,8 @@ html[data-theme="light"] .orb {
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18), 0 0 0 0.5px var(--border);
 }
 
-/* Apple Buttons */
-.apple-btn {
+/* Buttons */
+.ui-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -279,47 +279,47 @@ html[data-theme="light"] .orb {
   transition: transform 0.18s var(--ease-spring), background 0.2s ease, box-shadow 0.2s ease;
 }
 
-.apple-btn:active {
+.ui-btn:active {
   transform: scale(0.96);
 }
 
-.apple-btn.primary {
+.ui-btn.primary {
   background: var(--blue);
   color: #fff;
   box-shadow: 0 4px 14px rgba(10, 132, 255, 0.34);
 }
 
-.apple-btn.primary:hover {
+.ui-btn.primary:hover {
   filter: brightness(1.08);
 }
 
-.apple-btn.ghost {
+.ui-btn.ghost {
   background: transparent;
   color: var(--text-secondary);
   border: 1px solid var(--border);
 }
 
-.apple-btn.ghost:hover {
+.ui-btn.ghost:hover {
   color: var(--text);
   background: rgba(120, 120, 128, 0.14);
 }
 
-.apple-btn.subtle {
+.ui-btn.subtle {
   background: rgba(120, 120, 128, 0.15);
   color: var(--text);
 }
 
-.apple-btn.subtle:hover {
+.ui-btn.subtle:hover {
   background: rgba(120, 120, 128, 0.24);
 }
 
-.apple-btn.sm {
+.ui-btn.sm {
   padding: 5px 10px;
   font-size: 11.5px;
   border-radius: 7px;
 }
 
-.apple-btn.icon-only {
+.ui-btn.icon-only {
   width: 32px;
   height: 32px;
   padding: 0;
@@ -845,13 +845,13 @@ html[data-theme="light"] .orb {
   background: var(--surface-inner);
 }
 
-.apple-table {
+.data-table {
   width: 100%;
   border-collapse: collapse;
   font-size: 11.5px;
 }
 
-.apple-table thead th {
+.data-table thead th {
   position: sticky;
   top: 0;
   background: var(--surface-strong);
@@ -864,13 +864,13 @@ html[data-theme="light"] .orb {
   border-bottom: 1px solid var(--border);
 }
 
-.apple-table td {
+.data-table td {
   padding: 6.5px 9px;
   border-bottom: 0.5px solid var(--border);
   font-variant-numeric: tabular-nums;
 }
 
-.apple-table tr:hover td {
+.data-table tr:hover td {
   background: rgba(10, 132, 255, 0.08);
 }
 
