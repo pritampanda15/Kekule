@@ -32,6 +32,17 @@ jobs:
       - name: Build kekule-wasm
         run: wasm-pack build crates/kekule-wasm --target web --release --out-dir ../../_site/pkg
 
+      - name: Fetch official public CHARMM36 CGenFF 5.0 toppar for live WASM site
+        run: |
+          mkdir -p _site/toppar /tmp/toppar_dl
+          curl -fsSL -o /tmp/toppar_dl/toppar.tgz "https://mackerell.umaryland.edu/download.php?filename=CHARMM_ff_params_files/toppar_c36_feb26.tgz" \
+            || curl -fsSL -o /tmp/toppar_dl/toppar.tgz "https://mackerell.umaryland.edu/download.php?filename=CHARMM_ff_params_files/toppar_c36_jul24.tgz"
+          tar -xzf /tmp/toppar_dl/toppar.tgz -C /tmp/toppar_dl toppar/top_all36_cgenff.rtf toppar/par_all36_cgenff.prm
+          # Strip IC and comment lines from RTF for fast browser download while keeping 100% of MASS/RESI/ATOM/BOND/LONEPAIR data
+          grep -vE '^(IC |!|\*|$)' /tmp/toppar_dl/toppar/top_all36_cgenff.rtf > _site/toppar/top_all36_cgenff.rtf
+          cp /tmp/toppar_dl/toppar/par_all36_cgenff.prm _site/toppar/par_all36_cgenff.prm
+          ls -lh _site/toppar/
+
       - name: Assemble static site
         run: |
           mkdir -p _site

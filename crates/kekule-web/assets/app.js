@@ -99,12 +99,32 @@ async function initRuntime() {
 
   // Fall back seamlessly to 100% client-side Rust WebAssembly (GitHub Pages!)
   try {
+    const statusEl = document.getElementById('ff-stats-text');
+    if (statusEl) statusEl.textContent = 'Loading CHARMM36 (WASM)…';
     const wasmMod = await import('./pkg/kekule_wasm.js');
     await wasmMod.default();
     state.wasmEngine = new wasmMod.KekuleWasm();
     state.runtimeMode = 'wasm';
     const fetchBtn = document.getElementById('btn-fetch-official');
     if (fetchBtn) fetchBtn.style.display = 'none';
+
+    // Load full official CHARMM36 toppar deployed alongside the GitHub Pages site!
+    try {
+      const [rtfRes, prmRes] = await Promise.all([
+        fetch('./toppar/top_all36_cgenff.rtf'),
+        fetch('./toppar/par_all36_cgenff.prm'),
+      ]);
+      if (rtfRes.ok && prmRes.ok) {
+        const [rtfTxt, prmTxt] = await Promise.all([rtfRes.text(), prmRes.text()]);
+        state.wasmEngine.load_custom_forcefield(
+          'Official CHARMM36 CGenFF 5.0',
+          rtfTxt,
+          prmTxt
+        );
+      }
+    } catch (topparErr) {
+      console.warn('Official toppar fetch skipped, using built-in core:', topparErr);
+    }
   } catch (err) {
     console.error('Failed to initialize Kekulé WASM engine:', err);
   }

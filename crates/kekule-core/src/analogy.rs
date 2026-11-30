@@ -540,7 +540,8 @@ pub fn assign_bonded_parameters_cached(
         if nbrs.len() != 3 {
             continue;
         }
-        let is_carbonyl_center = atom.cgenff_type.starts_with("CG2O");
+        let is_carbonyl_center =
+            atom.cgenff_type.starts_with("CG2O") || atom.cgenff_type == "CG2R63";
         let is_amide_n = matches!(atom.cgenff_type.as_str(), "NG2S1" | "NG2S2" | "NG2S0");
         if !is_carbonyl_center && !is_amide_n {
             continue;

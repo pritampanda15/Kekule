@@ -237,7 +237,7 @@ fn classify_heavy_atom(mol: &Molecule, idx: usize) -> (String, String) {
                     return ("CG2O3".into(), "Deprotonated carboxylate carbon (-COO-)".into());
                 }
                 if atom.in_ring && in_6 && n_nbrs >= 1 {
-                    return ("CG2O1".into(), "Ring amide / xanthine carbonyl carbon".into());
+                    return ("CG2R63".into(), "6-ring amide / urea / xanthine carbonyl carbon".into());
                 }
                 if single_o >= 1 {
                     return ("CG2O2".into(), "Ester / carboxylic acid carbonyl carbon".into());
@@ -266,8 +266,8 @@ fn classify_heavy_atom(mol: &Molecule, idx: usize) -> (String, String) {
                         .count();
                     if hetero_in_ring >= 2 {
                         return (
-                            "CG2R52".into(),
-                            "5-membered aromatic carbon between 2 heteroatoms".into(),
+                            "CG2R53".into(),
+                            "5-membered aromatic carbon between 2 heteroatoms (imidazole/purine)".into(),
                         );
                     }
                     if atom.is_bridgehead {
@@ -403,6 +403,17 @@ fn classify_heavy_atom(mol: &Molecule, idx: usize) -> (String, String) {
                 return ("OG2D2".into(), "Carboxylate resonant oxygen (-COO-)".into());
             }
             if has_double_bond {
+                let on_ring6_carbonyl = nbrs.iter().any(|&(nb, _)| {
+                    mol.atoms[nb].element == "C"
+                        && mol.atoms[nb].ring_sizes.contains(&6)
+                        && mol
+                            .neighbors(nb)
+                            .iter()
+                            .any(|&(n2, _)| mol.atoms[n2].element == "N")
+                });
+                if on_ring6_carbonyl {
+                    return ("OG2D4".into(), "6-ring amide / urea / xanthine carbonyl oxygen (=O)".into());
+                }
                 return ("OG2D1".into(), "Carbonyl double-bonded oxygen (=O)".into());
             }
             if h_count >= 1 {
@@ -493,7 +504,7 @@ fn classify_hydrogen(mol: &Molecule, idx: usize) -> (String, String) {
         "C" => {
             if parent.is_aromatic {
                 if parent.ring_sizes.contains(&5) {
-                    if ptype == "CG2R52" {
+                    if ptype == "CG2R52" || ptype == "CG2R53" {
                         ("HGR52".into(), "5-ring aromatic H between 2 heteroatoms".into())
                     } else {
                         ("HGR51".into(), "5-ring aromatic heterocycle C-H".into())
