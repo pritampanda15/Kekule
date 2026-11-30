@@ -525,16 +525,17 @@ function renderAtomsTable(res) {
     const warns = desc?.warnings || [];
     if (warns.length > 0) {
       let html = warns.map((w) => `<div>⚠ ${escapeHtml(w)}</div>`).join('');
-      const topHighDih = [...(res.bonded?.dihedrals || [])]
-        .sort((a, b) => b.penalty - a.penalty)
-        .find((d) => d.penalty > 50);
+      const highDihs = [...(res.bonded?.dihedrals || [])]
+        .filter((d) => d.penalty > 50)
+        .sort((a, b) => {
+          const ra = isInRingCentralBond(res.molecule, a.atoms) ? 1 : 0;
+          const rb = isInRingCentralBond(res.molecule, b.atoms) ? 1 : 0;
+          if (ra !== rb) return ra - rb;
+          return b.penalty - a.penalty;
+        });
+      const topHighDih = highDihs[0];
       if (topHighDih) {
-        const inRing = res.molecule.bonds.some(
-          (b) =>
-            b.in_ring &&
-            ((b.a === topHighDih.atoms[1] && b.b === topHighDih.atoms[2]) ||
-              (b.a === topHighDih.atoms[2] && b.b === topHighDih.atoms[1]))
-        );
+        const inRing = isInRingCentralBond(res.molecule, topHighDih.atoms);
         html += `<div style="color:var(--text-secondary)">Top offending dihedral: <strong class="mono">${topHighDih.atom_names.join('–')}</strong> (${inRing ? 'rigid ring' : 'rotatable bond — critical for MD'}).</div>`;
         html += `<button class="ui-btn primary sm advisor-cta" id="btn-advisor-refine">Inspect &amp; Refine Top Dihedral →</button>`;
       }
@@ -707,6 +708,15 @@ function isQmRefinedDihedral(d) {
   return tag === 'QM-FITTED' || tag === 'QM-VALIDATED';
 }
 
+function isInRingCentralBond(mol, atoms4) {
+  if (!mol || !mol.bonds || !atoms4 || atoms4.length < 4) return false;
+  const b1 = atoms4[1];
+  const b2 = atoms4[2];
+  return mol.bonds.some(
+    (b) => b.in_ring && ((b.a === b1 && b.b === b2) || (b.a === b2 && b.b === b1))
+  );
+}
+
 function renderBondedList(res) {
   const container = document.getElementById('bonded-list');
   container.innerHTML = '';
@@ -777,17 +787,26 @@ function renderBondedList(res) {
     bar.innerHTML = `<span>Max dihedral penalty: <strong>${maxDihPen.toFixed(1)}</strong></span>${qmCount > 0 ? `<span class="qm-count">${qmCount} QM-refined (0.0)</span>` : `<span>${res.bonded.dihedrals.length} dihedrals</span>`}`;
     container.appendChild(bar);
 
-    // Pin QM-refined dihedrals right at the top so the penalty drop is immediately visible, then sort remaining by highest penalty first
+    // Sort order: QM-refined pinned at top -> rotatable non-exact by penalty desc -> in-ring non-exact by penalty desc -> exact
     const sorted = [...res.bonded.dihedrals].sort((a, b) => {
       const qa = isQmRefinedDihedral(a) ? 1 : 0;
       const qb = isQmRefinedDihedral(b) ? 1 : 0;
       if (qa !== qb) return qb - qa;
+      const ha = a.penalty > 0 ? 1 : 0;
+      const hb = b.penalty > 0 ? 1 : 0;
+      if (ha !== hb) return hb - ha;
+      if (ha === 1) {
+        const ra = isInRingCentralBond(res.molecule, a.atoms) ? 1 : 0;
+        const rb = isInRingCentralBond(res.molecule, b.atoms) ? 1 : 0;
+        if (ra !== rb) return ra - rb;
+      }
       return b.penalty - a.penalty;
     });
     for (const d of sorted) {
       const key = `dih:${d.atoms.join('-')}`;
       const qmTag = d.source_types?.[0];
       const qmDone = qmTag === 'QM-FITTED' || qmTag === 'QM-VALIDATED';
+      const inRing = isInRingCentralBond(res.molecule, d.atoms);
       const card = document.createElement('div');
       card.className = 'bonded-card';
       card.classList.toggle('qm-refined', qmDone);
@@ -812,16 +831,19 @@ function renderBondedList(res) {
             : d.source_types
               ? `<div class="bc-analog">Analog ← ${d.source_types.join('–')}</div>`
               : '';
+      const ringBadge = inRing
+        ? '<span class="ring-tag" title="Central bond is inside a ring — 360° torsion scans are intended for rotatable bonds">in-ring</span>'
+        : '';
       card.innerHTML = `
         <div class="bc-top">
           <span class="bc-types">${d.types.join(' – ')}</span>
           <span class="pen-pill ${pClass}">${pillText}</span>
         </div>
-        <div class="bc-atoms">${d.atom_names.join('–')} · φ = ${liveAng >= 0 ? '+' : ''}${liveAng.toFixed(1)}° · ${d.terms.length} term(s)</div>
+        <div class="bc-atoms">${d.atom_names.join('–')}${ringBadge} · φ = ${liveAng >= 0 ? '+' : ''}${liveAng.toFixed(1)}° · ${d.terms.length} term(s)</div>
         <div class="bc-vals">${termsStr}</div>
         ${sourceLine}
         <div class="bc-actions">
-          <button class="qm-btn refine" data-qm="refine">Refine QM</button>
+          <button class="qm-btn refine ${inRing ? 'in-ring-muted' : ''}" data-qm="refine" title="${inRing ? 'Rigid ring bond — prefer rotatable bonds for 360° QM scans' : 'Refit this rotatable torsion against QM (GFN2-xTB / ORCA)'}">Refine QM</button>
           <button class="qm-btn ${warnClass}" data-qm="orca">ORCA Scan</button>
           <button class="qm-btn ${warnClass}" data-qm="xtb">xTB Scan</button>
         </div>
@@ -2740,6 +2762,17 @@ function openRefineModal(dih) {
   state.refineTargetDih = dih;
   document.getElementById('refine-target-label').textContent =
     `${dih.atom_names.join('–')}  ·  ${dih.types.join('–')}  (current penalty: ${dih.penalty.toFixed(1)})`;
+  const ringWarn = document.getElementById('refine-ring-warning');
+  if (ringWarn) {
+    const inRing = state.result && isInRingCentralBond(state.result.molecule, dih.atoms);
+    if (inRing) {
+      ringWarn.innerHTML = `<div>⚠ <strong>Rigid ring bond (${escapeHtml(dih.atom_names[1])}–${escapeHtml(dih.atom_names[2])}):</strong> Driving an in-ring bond through a 360° torsion scan distorts or ruptures the ring. Prefer refining rotatable non-ring bonds (listed first in <strong>Dihedrals</strong> and under the <strong>φ/ψ</strong> tab).</div>`;
+      ringWarn.classList.remove('hidden');
+    } else {
+      ringWarn.classList.add('hidden');
+      ringWarn.innerHTML = '';
+    }
+  }
   document.getElementById('refine-xtb-row').classList.toggle('hidden', !(state.runtimeMode === 'api' && state.xtbAvailable));
   document.getElementById('refine-scan-text').value = '';
   document.getElementById('refine-saved-dir-row')?.classList.add('hidden');

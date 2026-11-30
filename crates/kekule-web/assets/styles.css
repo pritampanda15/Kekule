@@ -1313,6 +1313,31 @@ html[data-theme="light"] .bonded-card.selected {
   color: #052e16;
 }
 
+.qm-btn.refine.in-ring-muted {
+  background: rgba(148, 163, 184, 0.12);
+  border-color: var(--border);
+  color: var(--text-secondary);
+}
+
+.qm-btn.refine.in-ring-muted:hover {
+  background: rgba(255, 159, 10, 0.22);
+  border-color: rgba(255, 159, 10, 0.55);
+  color: var(--amber);
+}
+
+.ring-tag {
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--text-secondary);
+  vertical-align: middle;
+  margin-left: 4px;
+}
+
 .refine-modal-card {
   width: min(610px, 94vw);
 }
