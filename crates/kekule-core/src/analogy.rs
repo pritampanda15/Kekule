@@ -117,6 +117,8 @@ pub fn atom_type_penalty(a: &str, b: &str) -> f64 {
     match pair {
         ("CG2R51", "CG2R61") => return 8.5,
         ("CG2R51", "CG2R53") | ("CG2R51", "CG2R52") => return 4.0,
+        ("CG2R53", "CG2RC0") | ("CG2R62", "CG2RC0") => return 3.5,
+        ("CG2R51", "CG2RC0") | ("CG2R61", "CG2RC0") => return 6.0,
         ("CG2R61", "CG2R62") | ("CG2R61", "CG2R66") => return 2.4,
         ("CG2R53", "CG2R61") | ("CG2R53", "CG2R62") => return 7.0,
         ("CG2O1", "CG2O2") => return 10.0,
