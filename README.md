@@ -93,15 +93,16 @@ Evaluated across all **1,649 neutral organic model residues** (`35,266` atoms) i
 - **Heavy-Atom Typing Accuracy:** **`88.86%`** (`16,257 / 18,296`)
 - **BCI Partial Charge Error:** **`MAE = 0.0504 e`** (`RMSE = 0.1039 e`), with exact integer charge conservation
 
-### 2. Live GROMACS (`gmx grompp` + `gmx mdrun`) & OpenMM (`8.5.1`) Energy Minimization
-Every exported topology — including collinear halogen $\sigma$-hole virtual sites (`LPH` → GROMACS `[ virtual_sites2 ]` and OpenMM `<VirtualSite type="average2">`) — passes strict native compilation and steepest-descent energy minimization:
+### 2. Cross-Engine Single-Point Energy Parity (GROMACS ↔ OpenMM `8.5.1`)
+Every exported topology — including bonds, angles, CHARMM Urey–Bradley (`funct 5` / `<AmoebaUreyBradleyForce>`), multi-term Fourier dihedrals (`funct 9` / `<PeriodicTorsionForce>`), harmonic impropers (`funct 2` / `<CustomTorsionForce>`), BCI electrostatics, CHARMM 1–4 Lennard-Jones (`[ pairtypes ]` / `<LennardJonesForce>`), and collinear halogen $\sigma$-hole virtual sites (`[ virtual_sites2 ]` `fd2` / `<VirtualSite type="average2">`) — matches **between GROMACS and OpenMM `8.5.1` within `≤ 0.026 kJ/mol` (`≤ 0.006 kcal/mol`)** on identical `.gro` coordinates:
 
-| Ligand | Virtual Sites (`LPH`) | GROMACS (`gmx grompp` + `mdrun`) | OpenMM `8.5.1` (`ForceField` + `Simulation`) |
-| :--- | :---: | :---: | :---: |
-| **Aspirin** (`ASPIRI`) | `0` | ✅ Pass (`E_min = -123.65 kJ/mol`) | ✅ Pass (`236.25 → 111.68 kJ/mol`, 21 particles) |
-| **Chlorobenzene** (`CHLB`) | **`1` (`CLGR1` + `LPH`)** | ✅ Pass (`E_min = +44.67 kJ/mol`) | ✅ Pass (`45.80 → 45.44 kJ/mol`, 13 particles, **1 vsite**) |
-| **Caffeine** (`CAFF`) | `0` | ✅ Pass (`E_min = +59.62 kJ/mol`) | ✅ Pass (`279.86 → 198.03 kJ/mol`, 24 particles) |
-| **Ethyl 4-Chlorobenzoate** (`ECLB`) | **`1` (`CLGR1` + `LPH`)** | ✅ Pass (`gmx grompp` verified) | ✅ Pass (`89.35 → 74.79 kJ/mol`, 22 particles, **1 vsite**) |
+| Ligand | Virtual Sites (`LPH`) | GROMACS $E_0$ (kJ/mol) | OpenMM `8.5.1` $E_0$ (kJ/mol) | $\Delta E$ (kJ/mol) |
+| :--- | :---: | :---: | :---: | :---: |
+| **Aspirin** (`ASPIRI`) | `0` | `-31.9715` | `-31.9850` | **`-0.0135`** |
+| **Caffeine** (`CAFF`) | `0` | `+122.8154` | `+122.8001` | **`-0.0153`** |
+| **Chlorobenzene** (`CHLB`) | **`1` (`CLGR1` + `LPH`)** | `+50.6212` | `+50.6200` | **`-0.0011`** |
+| **Ethyl 4-Chlorobenzoate** (`ECLB`) | **`1` (`CLGR1` + `LPH`)** | `+138.9349` | `+138.9223` | **`-0.0126`** |
+| **Ibuprofen** (`IBUP`) | `0` | `+901.7318` | `+901.7060` | **`-0.0257`** |
 
 ---
 

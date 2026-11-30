@@ -736,7 +736,7 @@ pub fn sanitize_molecule(mol: &mut Molecule) {
             loop {
                 *counter += 1;
                 let candidate = format!("{}{}", base, *counter);
-                if !used_names.contains_key(&candidate) {
+                if let std::collections::hash_map::Entry::Vacant(e) = used_names.entry(candidate.clone()) {
                     if candidate != atom.original_name {
                         mol.renames.push(NameDeduplication {
                             index: atom.index,
@@ -744,8 +744,8 @@ pub fn sanitize_molecule(mol: &mut Molecule) {
                             to: candidate.clone(),
                         });
                     }
-                    atom.name = candidate.clone();
-                    used_names.insert(candidate, 1);
+                    atom.name = candidate;
+                    e.insert(1);
                     break;
                 }
             }

@@ -63,7 +63,7 @@ pub fn perceive_rings(mol: &mut Molecule) -> Vec<Ring> {
             }
         }
 
-        if dist[bond.b] != usize::MAX && dist[bond.b] + 1 <= 8 {
+        if dist[bond.b] != usize::MAX && dist[bond.b] < 8 {
             // Reconstruct ordered ring path
             let mut path = Vec::new();
             let mut cur = Some(bond.b);

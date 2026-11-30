@@ -23,6 +23,26 @@ impl PyParamOutput {
     }
 
     #[getter]
+    fn formula(&self) -> &str {
+        &self.inner.descriptors.formula
+    }
+
+    #[getter]
+    fn molecular_weight(&self) -> f64 {
+        self.inner.descriptors.molecular_weight
+    }
+
+    #[getter]
+    fn rotatable_bonds(&self) -> usize {
+        self.inner.descriptors.rotatable_bonds
+    }
+
+    #[getter]
+    fn warnings(&self) -> Vec<String> {
+        self.inner.descriptors.warnings.clone()
+    }
+
+    #[getter]
     fn atom_count(&self) -> usize {
         self.inner.molecule.atoms.len()
     }

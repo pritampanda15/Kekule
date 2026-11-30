@@ -62,9 +62,24 @@ pub struct StageTiming {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MolecularDescriptors {
+    pub formula: String,
+    pub molecular_weight: f64,
+    pub heavy_atoms: usize,
+    pub hydrogen_atoms: usize,
+    pub rotatable_bonds: usize,
+    pub hbd: usize,
+    pub hba: usize,
+    pub formal_charge: i32,
+    pub disconnected_fragments: usize,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ParameterizationResult {
     pub molecule: Molecule,
     pub smiles: String,
+    pub descriptors: MolecularDescriptors,
     pub rings: Vec<Ring>,
     pub resonance: ResonanceSummary,
     pub atom_typing: AtomTypingSummary,
@@ -402,10 +417,16 @@ impl KekuleEngine {
         let total_duration_us = total_start.elapsed_us();
         let smiles = molecule_to_smiles(&mol);
         let rotatable_torsions = compute_rotatable_torsions(&mol, &bonded);
+        let descriptors = compute_molecular_descriptors(
+            &mol,
+            &rotatable_torsions,
+            charges.max_charge_penalty.max(bonded.max_param_penalty),
+        );
 
         Ok(ParameterizationResult {
             molecule: mol,
             smiles,
+            descriptors,
             rings,
             resonance,
             atom_typing,
@@ -417,6 +438,141 @@ impl KekuleEngine {
             total_duration_us,
             forcefield_stats: self.forcefield.stats(),
         })
+    }
+}
+
+fn compute_molecular_descriptors(
+    mol: &Molecule,
+    rotatable_torsions: &[RotatableTorsion],
+    max_penalty: f64,
+) -> MolecularDescriptors {
+    let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    let mut mw = 0.0f64;
+    let mut heavy_atoms = 0usize;
+    let mut hydrogen_atoms = 0usize;
+    let mut hbd = 0usize;
+    let mut hba = 0usize;
+    let mut has_sp3_carbon = false;
+    let mut min_z = f64::INFINITY;
+    let mut max_z = f64::NEG_INFINITY;
+
+    for (idx, a) in mol.atoms.iter().enumerate() {
+        if a.is_lone_pair || a.element == "LP" {
+            continue;
+        }
+        *counts.entry(a.element.clone()).or_insert(0) += 1;
+        mw += a.mass;
+        min_z = min_z.min(a.z);
+        max_z = max_z.max(a.z);
+
+        if a.element == "H" {
+            hydrogen_atoms += 1;
+        } else {
+            heavy_atoms += 1;
+            if a.element == "C" && a.degree == 4 {
+                has_sp3_carbon = true;
+            }
+            if matches!(a.element.as_str(), "N" | "O") {
+                hba += 1;
+                let attached_h = mol
+                    .neighbors(idx)
+                    .into_iter()
+                    .filter(|&(nb, _)| mol.atoms[nb].element == "H")
+                    .count();
+                if attached_h > 0 {
+                    hbd += 1;
+                }
+            }
+        }
+    }
+
+    // Standard Hill-system molecular formula (C, then H, then alphabetical)
+    let mut formula = String::new();
+    if let Some(&c) = counts.get("C") {
+        formula.push('C');
+        if c > 1 {
+            formula.push_str(&c.to_string());
+        }
+        if let Some(&h) = counts.get("H") {
+            formula.push('H');
+            if h > 1 {
+                formula.push_str(&h.to_string());
+            }
+        }
+    }
+    for (el, &cnt) in &counts {
+        if counts.contains_key("C") && (el == "C" || el == "H") {
+            continue;
+        }
+        formula.push_str(el);
+        if cnt > 1 {
+            formula.push_str(&cnt.to_string());
+        }
+    }
+
+    // Connected components among real atoms
+    let real_n = mol
+        .atoms
+        .iter()
+        .filter(|a| !a.is_lone_pair && a.element != "LP")
+        .count();
+    let mut visited = vec![false; mol.atoms.len()];
+    let mut fragments = 0usize;
+    for i in 0..mol.atoms.len() {
+        if visited[i] || mol.atoms[i].is_lone_pair || mol.atoms[i].element == "LP" {
+            continue;
+        }
+        fragments += 1;
+        let mut stack = vec![i];
+        visited[i] = true;
+        while let Some(u) = stack.pop() {
+            for (nb, _) in mol.neighbors(u) {
+                if !visited[nb] && !mol.atoms[nb].is_lone_pair && mol.atoms[nb].element != "LP" {
+                    visited[nb] = true;
+                    stack.push(nb);
+                }
+            }
+        }
+    }
+    let _ = real_n;
+
+    let mut warnings = Vec::new();
+    if fragments > 1 {
+        warnings.push(format!(
+            "{} disconnected fragments detected (check salts/counterions or missing bonds)",
+            fragments
+        ));
+    }
+    if max_penalty > 50.0 {
+        warnings.push(format!(
+            "Max penalty {:.1} (> 50) — QM torsion/charge validation recommended (use ORCA/xTB Scan)",
+            max_penalty
+        ));
+    }
+    if has_sp3_carbon && (max_z - min_z).abs() < 0.01 {
+        warnings.push(
+            "Flat 2D coordinates detected on sp3 centers — run energy minimization before production MD"
+                .into(),
+        );
+    }
+    if mol.total_formal_charge != 0 {
+        warnings.push(format!(
+            "Non-zero net formal charge ({:+}) — neutralize with counterions before solvated MD",
+            mol.total_formal_charge
+        ));
+    }
+
+    MolecularDescriptors {
+        formula,
+        molecular_weight: mw,
+        heavy_atoms,
+        hydrogen_atoms,
+        rotatable_bonds: rotatable_torsions.len(),
+        hbd,
+        hba,
+        formal_charge: mol.total_formal_charge,
+        disconnected_fragments: fragments,
+        warnings,
     }
 }
 

@@ -567,8 +567,8 @@ fn layout_heavy_atom_coords(mol: &mut Molecule) {
 
     // BFS outward from all placed atoms (or seed atom 0) placing acyclic atoms & remaining rings
     let mut queue: VecDeque<usize> = VecDeque::new();
-    for i in 0..n {
-        if placed[i] {
+    for (i, &is_placed) in placed.iter().enumerate() {
+        if is_placed {
             queue.push_back(i);
         }
     }
@@ -723,9 +723,9 @@ fn layout_heavy_atom_coords(mol: &mut Molecule) {
     // Center coordinates around origin and add subtle 3D depth for sp3 atoms
     let cx = pos.iter().map(|p| p.0).sum::<f64>() / (n as f64);
     let cy = pos.iter().map(|p| p.1).sum::<f64>() / (n as f64);
-    for i in 0..n {
-        mol.atoms[i].x = pos[i].0 - cx;
-        mol.atoms[i].y = pos[i].1 - cy;
+    for (i, &(px, py)) in pos.iter().enumerate() {
+        mol.atoms[i].x = px - cx;
+        mol.atoms[i].y = py - cy;
         mol.atoms[i].z = if mol.atoms[i].is_aromatic {
             0.0
         } else {
@@ -736,17 +736,16 @@ fn layout_heavy_atom_coords(mol: &mut Molecule) {
 }
 
 fn add_smiles_hydrogens(mol: &mut Molecule, metas: &[ParsedAtomMeta]) {
-    let orig_count = mol.atoms.len();
     let mut h_counter = 0usize;
 
-    for i in 0..orig_count {
+    for (i, meta) in metas.iter().enumerate() {
         let el = mol.atoms[i].element.clone();
         if el == "H" || el == "LP" {
             continue;
         }
 
-        let need_h = if metas[i].bracketed {
-            metas[i].explicit_h.unwrap_or(0)
+        let need_h = if meta.bracketed {
+            meta.explicit_h.unwrap_or(0)
         } else {
             // Organic-subset implicit H calculation
             let mut bo_sum = 0.0f64;
@@ -1001,6 +1000,7 @@ pub fn molecule_to_smiles(mol: &Molecule) -> String {
         )
     });
 
+    #[allow(clippy::too_many_arguments)]
     fn dfs_build(
         u: usize,
         parent: Option<usize>,

@@ -1227,6 +1227,44 @@ html[data-theme="light"] .bonded-card.selected {
   gap: 6px;
 }
 
+.fourier-hud {
+  width: 280px !important;
+  pointer-events: auto !important;
+}
+
+.fourier-readout {
+  font-size: 9.5px;
+  color: var(--cyan);
+  white-space: nowrap;
+}
+
+.fourier-types {
+  display: block;
+  font-size: 10px;
+  color: var(--text-secondary);
+  margin: 2px 0 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#fourier-canvas {
+  cursor: crosshair;
+}
+
+.warnings-banner {
+  border-radius: 10px;
+  padding: 7px 9px;
+  background: rgba(255, 159, 10, 0.14);
+  border: 1px solid rgba(255, 159, 10, 0.42);
+  color: var(--amber);
+  font-size: 10.5px;
+  line-height: 1.4;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
 .lig-badges {
   display: flex;
   align-items: center;

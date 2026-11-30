@@ -153,6 +153,7 @@ pub fn perceive_resonance_and_kekulize(mol: &mut Molecule, rings: &mut [Ring]) -
         let mut best_matched_count = 0usize;
         let mut best_assignment = assigned_double.clone();
 
+        #[allow(clippy::too_many_arguments)]
         fn search_kekule(
             pos: usize,
             ar_bonds: &[usize],
@@ -319,13 +320,7 @@ fn count_ring_pi_electrons(mol: &Molecule, ring: &Ring) -> Option<usize> {
                     return None;
                 }
             }
-            "O" | "S" => {
-                if atom.degree == 2 {
-                    2 // Furan / thiophene lone pair
-                } else {
-                    return None;
-                }
-            }
+            "O" | "S" if atom.degree == 2 => 2, // Furan / thiophene lone pair
             _ => return None,
         };
         total_pi += contrib;

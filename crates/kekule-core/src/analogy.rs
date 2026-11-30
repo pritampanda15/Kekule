@@ -8,19 +8,21 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::RwLock;
 
+type BondCacheKey = (String, String);
+type BondCacheVal = (f64, f64, f64, Option<[String; 2]>);
+type AngleCacheKey = (String, String, String);
+type AngleCacheVal = (f64, f64, f64, f64, f64, Option<[String; 3]>);
+type DihedralCacheKey = (String, String, String, String, bool, bool);
+type DihedralCacheVal = (Vec<DihedralTerm>, f64, Option<[String; 4]>);
+
 /// Thread-safe memoization cache for Stage 6 bonded analogy lookups.
 /// Across million-molecule virtual screening libraries, >99.9% of analogy quartets
 /// repeat, turning linear PRM scans into ~20 ns O(1) lookups.
 #[derive(Default)]
 pub struct AnalogyCache {
-    bonds: RwLock<HashMap<(String, String), (f64, f64, f64, Option<[String; 2]>)>>,
-    angles: RwLock<HashMap<(String, String, String), (f64, f64, f64, f64, f64, Option<[String; 3]>)>>,
-    dihedrals: RwLock<
-        HashMap<
-            (String, String, String, String, bool, bool),
-            (Vec<DihedralTerm>, f64, Option<[String; 4]>),
-        >,
-    >,
+    bonds: RwLock<HashMap<BondCacheKey, BondCacheVal>>,
+    angles: RwLock<HashMap<AngleCacheKey, AngleCacheVal>>,
+    dihedrals: RwLock<HashMap<DihedralCacheKey, DihedralCacheVal>>,
 }
 
 impl AnalogyCache {
@@ -86,6 +88,10 @@ pub struct AssignedNonbonded {
     pub rmin_half_angstrom: f64,
     pub sigma_nm: f64,
     pub epsilon_kj: f64,
+    #[serde(default)]
+    pub sigma_14_nm: Option<f64>,
+    #[serde(default)]
+    pub epsilon_14_kj: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -318,8 +324,7 @@ pub fn assign_bonded_parameters_cached(
 
     // 2. Enumerate Angles (a - b - c with a < c)
     let mut angle_tuples = Vec::new();
-    for b in 0..real_n {
-        let nbrs = &adj[b];
+    for (b, nbrs) in adj.iter().enumerate().take(real_n) {
         for i in 0..nbrs.len() {
             for j in (i + 1)..nbrs.len() {
                 angle_tuples.push((nbrs[i], b, nbrs[j]));
@@ -534,9 +539,8 @@ pub fn assign_bonded_parameters_cached(
     // 4. Enumerate Planar sp2 Impropers (carbonyl carbons & planar amide nitrogens)
     let mut impropers = Vec::new();
     let impr_list: Vec<&ImproperParam> = ff.impropers.values().collect();
-    for center in 0..real_n {
+    for (center, nbrs) in adj.iter().enumerate().take(real_n) {
         let atom = &mol.atoms[center];
-        let nbrs = &adj[center];
         if nbrs.len() != 3 {
             continue;
         }
@@ -682,6 +686,10 @@ pub fn assign_bonded_parameters_cached(
         // sigma = (2 * Rmin/2) / 2^(1/6) * 0.1 nm/Å
         let sigma_nm = (2.0 * rmin_half) / (2.0f64.powf(1.0 / 6.0)) * 0.1;
         let epsilon_kj = eps_kcal.abs() * 4.184;
+        let sigma_14_nm = nb
+            .and_then(|p| p.rmin_half_14)
+            .map(|r14| (2.0 * r14) / (2.0f64.powf(1.0 / 6.0)) * 0.1);
+        let epsilon_14_kj = nb.and_then(|p| p.eps_14).map(|e14| e14.abs() * 4.184);
         nb_map.insert(
             atom.cgenff_type.clone(),
             AssignedNonbonded {
@@ -691,6 +699,8 @@ pub fn assign_bonded_parameters_cached(
                 rmin_half_angstrom: rmin_half,
                 sigma_nm,
                 epsilon_kj,
+                sigma_14_nm,
+                epsilon_14_kj,
             },
         );
     }

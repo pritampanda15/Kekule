@@ -1,0 +1,55 @@
+name: CI — Build, Test, Clippy & WASM
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust-and-wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain + wasm32 target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Clippy lint check (zero warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run full workspace unit & MD validation tests
+        run: cargo test --workspace
+
+      - name: Verify release build (CLI + Web)
+        run: cargo build --release --workspace
+
+      - name: Verify wasm32-unknown-unknown build (kekule-wasm)
+        run: cargo check -p kekule-wasm --target wasm32-unknown-unknown --release
+
+  python-bindings:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Check kekule-py (PyO3 extension)
+        run: cargo check --manifest-path crates/kekule-py/Cargo.toml

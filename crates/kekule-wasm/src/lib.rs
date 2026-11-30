@@ -7,6 +7,12 @@ pub struct KekuleWasm {
     engine: KekuleEngine,
 }
 
+impl Default for KekuleWasm {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[wasm_bindgen]
 impl KekuleWasm {
     #[wasm_bindgen(constructor)]
@@ -48,6 +54,7 @@ impl KekuleWasm {
     }
 
     #[wasm_bindgen]
+    #[allow(clippy::too_many_arguments)]
     pub fn generate_qm_scan(
         &self,
         molecule_json: &str,

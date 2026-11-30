@@ -91,7 +91,7 @@ pub fn benchmark_against_loaded_rtf(engine: &KekuleEngine) -> RtfBenchmarkReport
             count,
         })
         .collect();
-    top_confusions.sort_by(|a, b| b.count.cmp(&a.count));
+    top_confusions.sort_by_key(|a| std::cmp::Reverse(a.count));
     top_confusions.truncate(15);
 
     let denom = total_atoms_tested.max(1) as f64;

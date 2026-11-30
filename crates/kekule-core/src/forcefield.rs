@@ -420,29 +420,28 @@ impl ForceField {
                         }
                     }
                 }
-                "NONBONDED" => {
+                "NONBONDED"
                     if tokens.len() >= 4
                         && !matches!(
                             first.as_str(),
                             "CUTNB" | "E14FAC" | "EPS" | "WMIN" | "NBXMOD" | "ATOM"
-                        )
+                        ) =>
+                {
+                    if let (Ok(epsilon), Ok(rmin_half)) =
+                        (tokens[2].parse::<f64>(), tokens[3].parse::<f64>())
                     {
-                        if let (Ok(epsilon), Ok(rmin_half)) =
-                            (tokens[2].parse::<f64>(), tokens[3].parse::<f64>())
-                        {
-                            let eps_14 = tokens.get(5).and_then(|s| s.parse::<f64>().ok());
-                            let rmin_half_14 = tokens.get(6).and_then(|s| s.parse::<f64>().ok());
-                            self.nonbonded.insert(
-                                tokens[0].to_string(),
-                                NonbondedParam {
-                                    atom_type: tokens[0].to_string(),
-                                    epsilon,
-                                    rmin_half,
-                                    eps_14,
-                                    rmin_half_14,
-                                },
-                            );
-                        }
+                        let eps_14 = tokens.get(5).and_then(|s| s.parse::<f64>().ok());
+                        let rmin_half_14 = tokens.get(6).and_then(|s| s.parse::<f64>().ok());
+                        self.nonbonded.insert(
+                            tokens[0].to_string(),
+                            NonbondedParam {
+                                atom_type: tokens[0].to_string(),
+                                epsilon,
+                                rmin_half,
+                                eps_14,
+                                rmin_half_14,
+                            },
+                        );
                     }
                 }
                 _ => {}

@@ -221,7 +221,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         res.molecule.bonds.len(),
         res.atom_typing.lone_pairs.len()
     );
-    println!("  SMILES: {}", res.smiles);
+    println!(
+        "  Formula: {} | MW: {:.2} Da | HBD: {} | HBA: {} | RotBonds: {} | SMILES: {}",
+        res.descriptors.formula,
+        res.descriptors.molecular_weight,
+        res.descriptors.hbd,
+        res.descriptors.hba,
+        res.descriptors.rotatable_bonds,
+        res.smiles
+    );
+    for w in &res.descriptors.warnings {
+        println!("  [WARN] {}", w);
+    }
     if !res.rotatable_torsions.is_empty() {
         let t_str = res
             .rotatable_torsions

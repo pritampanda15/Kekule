@@ -56,12 +56,14 @@ pub struct ChargeSummary {
     pub contributions: Vec<BciContribution>,
 }
 
+type BciLookupCache = HashMap<(String, String, u8), (f64, f64, String)>;
+
 /// Fitted Bond-Charge-Increment (BCI) model derived mathematically from `top_all36_cgenff.rtf`
 /// via regularized sparse least squares: (A^T A + λI) b = A^T (q_rtf - q_formal).
 pub struct BciModel {
     pub increments: HashMap<BciKey, f64>,
     pub training_rms: f64,
-    lookup_cache: RwLock<HashMap<(String, String, u8), (f64, f64, String)>>,
+    lookup_cache: RwLock<BciLookupCache>,
 }
 
 impl BciModel {
@@ -238,7 +240,7 @@ impl BciModel {
         let mut p = r.clone();
         let mut rs_old: f64 = r.iter().map(|v| v * v).sum();
 
-        for _ in 0..(m.max(80).min(400)) {
+        for _ in 0..m.clamp(80, 400) {
             if rs_old.sqrt() < 1e-11 {
                 break;
             }
@@ -277,7 +279,7 @@ impl BciModel {
         };
 
         let mut increments = HashMap::with_capacity(m);
-        for (key, val) in col_to_key.into_iter().zip(b.into_iter()) {
+        for (key, val) in col_to_key.into_iter().zip(b) {
             increments.insert(key, val);
         }
 

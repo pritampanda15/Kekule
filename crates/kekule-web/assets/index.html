@@ -63,14 +63,14 @@
         <div class="sidebar-section">
           <div class="section-label">Ligand Input</div>
           <div class="drop-zone" id="drop-zone">
-            <input type="file" id="file-input" accept=".mol2,.sdf,.mol,.pdb" hidden />
+            <input type="file" id="file-input" accept=".mol2,.sdf,.mol,.pdb,.smi,.smiles" hidden />
             <div class="drop-icon">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" width="22" height="22">
                 <path d="M12 16V5m0 0-4 4m4-4 4 4" stroke-linecap="round" stroke-linejoin="round"/>
                 <path d="M4 15.5v2A2.5 2.5 0 0 0 6.5 20h11a2.5 2.5 0 0 0 2.5-2.5v-2" stroke-linecap="round"/>
               </svg>
             </div>
-            <div class="drop-title">Drop .mol2, .sdf, or .pdb</div>
+            <div class="drop-title">Drop .mol2, .sdf, .pdb, or .smi</div>
             <div class="drop-sub">or click to browse · 100% local in Rust</div>
           </div>
           <div class="smiles-input-row">
@@ -147,13 +147,14 @@
               <div class="caption-highlight" id="hud-stage-highlight">Ready to parameterize…</div>
               <div class="caption-details" id="hud-stage-details"></div>
             </div>
-            <!-- Live Fourier Torsion Potential Oscilloscope (visible in Stage 6 & 7) -->
+            <!-- Live Fourier Torsion Potential Oscilloscope (interactive scrubber) -->
             <div class="fourier-hud glass-inner" id="fourier-hud">
               <div class="fourier-header">
                 <span class="fourier-tag">MULTI-TERM FOURIER</span>
-                <span class="fourier-types mono" id="fourier-types">CG2R51–CG2O2–OG302–CG321</span>
+                <span class="fourier-readout mono" id="fourier-readout">hover to scrub φ</span>
               </div>
-              <canvas id="fourier-canvas" width="240" height="72"></canvas>
+              <div class="fourier-types mono" id="fourier-types">CG2R51–CG2O2–OG302–CG321</div>
+              <canvas id="fourier-canvas" width="256" height="66"></canvas>
             </div>
           </div>
 
@@ -193,6 +194,7 @@
         <!-- Tab 1: Atoms, Types, Lone Pairs & BCI Charges -->
         <div class="tab-panel active" id="tab-atoms">
           <div class="summary-chips" id="atom-summary-chips"></div>
+          <div class="warnings-banner hidden" id="warnings-banner"></div>
           <div class="table-wrap">
             <table class="data-table">
               <thead>
@@ -234,6 +236,7 @@
           <div class="export-actions">
             <span class="export-meta mono" id="export-meta">—</span>
             <div class="btn-group">
+              <button class="ui-btn subtle sm" id="btn-copy-cli" title="Copy reproducible CLI command">CLI</button>
               <button class="ui-btn subtle sm" id="btn-copy-out">Copy</button>
               <button class="ui-btn subtle sm" id="btn-dl-out">File</button>
               <button class="ui-btn primary sm" id="btn-dl-zip" title="Download all 7 forcefield files in one .zip archive">ZIP All</button>

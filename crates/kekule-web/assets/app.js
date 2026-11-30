@@ -72,6 +72,7 @@ const state = {
   activeExportExt: 'str',
   highlightedDihedral: null,
   selectedBonded: null, // { kind, key, atoms, label, detail, penalty, obj }
+  fourierScrubFrac: null, // null = animated sweep; 0..1 = user scrub position
 };
 
 // DOM References
@@ -248,21 +249,27 @@ function splitUploadedRecords(content, filename) {
     }
   }
 
-  // Single SMILES string (single non-empty line, no MOL2/SDF/PDB headers)
+  // Multi-line or single-line SMILES (.smi / .smiles or raw single-line SMILES)
   if (lower.endsWith('.smi') || lower.endsWith('.smiles') || (!trimmed.includes('\n') && !trimmed.startsWith('ATOM') && !trimmed.startsWith('HETATM'))) {
-    const parts = trimmed.split(/\s+/);
-    const smi = parts[0];
-    const name = parts[1] || (smi.length > 14 ? `${smi.slice(0, 12)}…` : smi);
-    return [{
-      id: `up_${Date.now()}_0`,
-      name,
-      subtitle: 'SMILES · 2D/3D Rust layout',
-      formula: 'SMILES',
-      format: 'smi',
-      filename: 'input.smi',
-      content: trimmed,
-      maxPenalty: null,
-    }];
+    const lines = trimmed
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0 && !l.startsWith('#') && !l.startsWith('//'));
+    return lines.map((line, idx) => {
+      const parts = line.split(/\s+/);
+      const smi = parts[0];
+      const name = parts[1] || (smi.length > 14 ? `${smi.slice(0, 12)}…` : smi);
+      return {
+        id: `up_${Date.now()}_${idx}`,
+        name,
+        subtitle: lines.length > 1 ? `${filename} · #${idx + 1}/${lines.length}` : 'SMILES · 2D/3D Rust layout',
+        formula: 'SMILES',
+        format: 'smi',
+        filename: 'input.smi',
+        content: line,
+        maxPenalty: null,
+      };
+    });
   }
 
   // Single PDB / generic upload
@@ -487,12 +494,27 @@ function updateSidebarMetrics(res) {
 
 function renderAtomsTable(res) {
   const chips = document.getElementById('atom-summary-chips');
+  const desc = res.descriptors;
   chips.innerHTML = `
-    <span class="chip"><strong>${res.molecule.atoms.length}</strong> sites</span>
-    <span class="chip"><strong>${res.rings.length}</strong> rings</span>
-    <span class="chip"><strong>${res.atom_typing.lone_pairs.length}</strong> LPH σ-holes</span>
+    ${desc ? `<span class="chip mono"><strong>${escapeHtml(desc.formula)}</strong></span>` : ''}
+    ${desc ? `<span class="chip"><strong>${desc.molecular_weight.toFixed(1)}</strong> Da</span>` : ''}
+    ${desc ? `<span class="chip">HBD <strong>${desc.hbd}</strong> · HBA <strong>${desc.hba}</strong></span>` : ''}
+    ${desc ? `<span class="chip"><strong>${desc.rotatable_bonds}</strong> rot</span>` : ''}
+    <span class="chip"><strong>${res.atom_typing.lone_pairs.length}</strong> LPH</span>
     <span class="chip">BCI RMS <strong>${res.charges.solver_residual_rms.toFixed(3)}e</strong></span>
   `;
+
+  const warnEl = document.getElementById('warnings-banner');
+  if (warnEl) {
+    const warns = desc?.warnings || [];
+    if (warns.length > 0) {
+      warnEl.innerHTML = warns.map((w) => `<div>⚠ ${escapeHtml(w)}</div>`).join('');
+      warnEl.classList.remove('hidden');
+    } else {
+      warnEl.classList.add('hidden');
+      warnEl.innerHTML = '';
+    }
+  }
 
   const tbody = document.getElementById('atoms-tbody');
   tbody.innerHTML = '';
@@ -2001,14 +2023,31 @@ function drawFourierOscilloscope(dihedral, timeSec) {
   }
   fctx.stroke();
 
-  const cursor = (timeSec * 0.35) % 1;
-  const idx = Math.floor(cursor * samples);
+  const cursor = state.fourierScrubFrac !== null ? state.fourierScrubFrac : (timeSec * 0.28) % 1;
+  const idx = Math.max(0, Math.min(samples, Math.round(cursor * samples)));
   const bx = 6 + cursor * (w - 12);
   const by = h - 12 - (vals[idx] / maxV) * (h - 22);
+
+  // Subtle vertical scrubber hairline when user hovers
+  if (state.fourierScrubFrac !== null) {
+    fctx.strokeStyle = isLight ? 'rgba(0, 113, 227, 0.35)' : 'rgba(100, 210, 255, 0.42)';
+    fctx.lineWidth = 1;
+    fctx.beginPath();
+    fctx.moveTo(bx, 4);
+    fctx.lineTo(bx, h - 10);
+    fctx.stroke();
+  }
+
   fctx.fillStyle = isLight ? '#0f172a' : '#ffffff';
   fctx.beginPath();
-  fctx.arc(bx, by, 3.2, 0, Math.PI * 2);
+  fctx.arc(bx, by, state.fourierScrubFrac !== null ? 4.2 : 3.2, 0, Math.PI * 2);
   fctx.fill();
+
+  const readEl = document.getElementById('fourier-readout');
+  if (readEl) {
+    const phiDeg = Math.round(cursor * 360 - 180);
+    readEl.textContent = `φ=${phiDeg >= 0 ? '+' : ''}${phiDeg}° · V=${vals[idx].toFixed(2)} kcal/mol`;
+  }
 }
 
 function roundRect(c, x, y, w, h, r) {
@@ -2255,6 +2294,29 @@ function bindUI() {
       state.activeExportExt = btn.dataset.ext;
       if (state.result) renderExportCode(state.result);
     });
+  });
+
+  document.getElementById('btn-copy-cli')?.addEventListener('click', async (e) => {
+    if (!state.result) return;
+    const smi = state.result.smiles || '';
+    const name = state.result.molecule.name || 'LIG';
+    const cmd = smi
+      ? `kekule "${smi} ${name}" --qm-scan --out-dir out_${name.toLowerCase()}`
+      : `kekule ${state.lastInput.filename || 'ligand.mol2'} --qm-scan --out-dir out_${name.toLowerCase()}`;
+    await navigator.clipboard.writeText(cmd);
+    const btn = e.currentTarget;
+    btn.textContent = 'Copied!';
+    setTimeout(() => { btn.textContent = 'CLI'; }, 1200);
+  });
+
+  // Interactive Fourier torsion oscilloscope scrubber
+  fourierCanvas.addEventListener('pointermove', (e) => {
+    const rect = fourierCanvas.getBoundingClientRect();
+    const frac = Math.max(0, Math.min(1, (e.clientX - rect.left - 6) / Math.max(1, rect.width - 12)));
+    state.fourierScrubFrac = frac;
+  });
+  fourierCanvas.addEventListener('pointerleave', () => {
+    state.fourierScrubFrac = null;
   });
 
   document.getElementById('btn-copy-out').addEventListener('click', async (e) => {

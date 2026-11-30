@@ -30,8 +30,23 @@ fn test_gromacs_and_openmm_topology_invariants() {
             res.molecule.total_formal_charge
         );
 
-        // 2. Virtual site invariants across CHARMM .str, GROMACS .itp, and OpenMM .xml
+        // 2. Virtual site & OpenMM/GROMACS physics invariants
         assert_eq!(res.atom_typing.lone_pairs.len(), expected_lph);
+        assert!(res
+            .outputs
+            .openmm_xml
+            .contains("<UseAttributeFromResidue name=\"charge\"/>"));
+        assert!(res
+            .outputs
+            .openmm_xml
+            .contains("<LennardJonesForce lj14scale=\"1.0\">"));
+        assert!(res
+            .outputs
+            .openmm_xml
+            .contains("<AmoebaUreyBradleyForce>"));
+        if !res.bonded.impropers.is_empty() {
+            assert!(res.outputs.openmm_xml.contains("<CustomTorsionForce"));
+        }
         if expected_lph > 0 {
             assert!(res.outputs.charmm_str.contains("LONEPAIR COLI"));
             assert!(res.outputs.gromacs_itp.contains("[ virtual_sites2 ]"));
@@ -39,6 +54,32 @@ fn test_gromacs_and_openmm_topology_invariants() {
             assert!(res.outputs.openmm_xml.contains("weight1="));
             assert!(res.outputs.openmm_xml.contains("weight2="));
         }
+
+        // 2b. Verify .gro coordinates are strictly centered inside the positive cubic box
+        for line in res
+            .outputs
+            .gromacs_gro
+            .lines()
+            .skip(2)
+            .take(res.molecule.atoms.len())
+        {
+            let x: f64 = line[20..28].trim().parse().unwrap();
+            let y: f64 = line[28..36].trim().parse().unwrap();
+            let z: f64 = line[36..44].trim().parse().unwrap();
+            assert!(
+                x > 0.1 && y > 0.1 && z > 0.1,
+                "{}: .gro coordinate not centered in positive box: ({}, {}, {})",
+                name,
+                x,
+                y,
+                z
+            );
+        }
+
+        // 2c. Verify Hill-system descriptors
+        assert!(!res.descriptors.formula.is_empty());
+        assert!(res.descriptors.molecular_weight > 50.0);
+        assert_eq!(res.descriptors.disconnected_fragments, 1);
 
         // 3. GROMACS topol.top snippet references .prm and .itp cleanly
         assert!(res
@@ -135,4 +176,39 @@ pbc = xyz
     }
 
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn test_molecular_descriptors_and_smiles_edge_cases() {
+    let engine = KekuleEngine::auto_load();
+
+    let asp = engine.parameterize(ASPIRIN_MOL2, Some("aspirin.mol2")).unwrap();
+    assert_eq!(asp.descriptors.formula, "C9H8O4");
+    assert!((asp.descriptors.molecular_weight - 180.16).abs() < 0.2);
+
+    let caff = engine.parameterize(CAFFEINE_MOL2, Some("caffeine.mol2")).unwrap();
+    assert_eq!(caff.descriptors.formula, "C8H10N4O2");
+    assert!((caff.descriptors.molecular_weight - 194.19).abs() < 0.2);
+
+    let chlb = engine.parameterize(CHLOROBENZENE_MOL2, Some("chlb.mol2")).unwrap();
+    assert_eq!(chlb.descriptors.formula, "C6H5Cl");
+    assert!((chlb.descriptors.molecular_weight - 112.56).abs() < 0.2);
+
+    // Charged carboxylate SMILES triggers net-charge MD warning and exact -1.000 e conservation
+    let acetate = engine.parameterize("CC(=O)[O-] ACET", Some("acet.smi")).unwrap();
+    assert!((acetate.charges.total_charge - (-1.0)).abs() < 1e-4);
+    assert!(acetate
+        .descriptors
+        .warnings
+        .iter()
+        .any(|w| w.contains("formal charge")));
+
+    // Disconnected salt SMILES triggers fragment warning
+    let salt = engine.parameterize("CC(=O)[O-].[NH4+] SALT", Some("salt.smi")).unwrap();
+    assert_eq!(salt.descriptors.disconnected_fragments, 2);
+    assert!(salt
+        .descriptors
+        .warnings
+        .iter()
+        .any(|w| w.contains("disconnected fragments")));
 }
