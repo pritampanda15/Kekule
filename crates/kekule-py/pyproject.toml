@@ -1,0 +1,26 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "kekule-ff"
+version = "0.1.0"
+description = "Pure-Rust CHARMM36-compatible ligand parameterization engine for Python (CHARMM .str, GROMACS .itp/.prm/.gro, OpenMM .xml, SMILES, ORCA/xTB QM scans)"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "Pritam Kumar Panda", email = "pritampkp15@gmail.com" }]
+keywords = ["chemistry", "forcefield", "gromacs", "openmm", "charmm", "molecular-dynamics"]
+classifiers = [
+    "Programming Language :: Rust",
+    "Programming Language :: Python :: Implementation :: CPython",
+    "Topic :: Scientific/Engineering :: Chemistry",
+    "License :: OSI Approved :: MIT License",
+]
+
+[project.urls]
+Homepage = "https://pritampanda15.github.io/Kekule/"
+Repository = "https://github.com/pritampanda15/Kekule"
+
+[tool.maturin]
+module-name = "kekule_ff"
+features = ["pyo3/extension-module"]

@@ -236,14 +236,20 @@ fn classify_heavy_atom(mol: &Molecule, idx: usize) -> (String, String) {
                 if term_o == 2 {
                     return ("CG2O3".into(), "Deprotonated carboxylate carbon (-COO-)".into());
                 }
-                if atom.in_ring && in_6 && n_nbrs >= 1 {
-                    return ("CG2R63".into(), "6-ring amide / urea / xanthine carbonyl carbon".into());
+                if atom.in_ring && in_5 && n_nbrs >= 1 {
+                    return ("CG2R53".into(), "5-ring lactam / urea / oxazolidinone carbonyl carbon".into());
+                }
+                if atom.in_ring && in_6 && atom.is_aromatic && n_nbrs >= 1 {
+                    return ("CG2R63".into(), "6-ring aromatic amide / urea / xanthine carbonyl carbon".into());
+                }
+                if (n_nbrs >= 2) || (n_nbrs >= 1 && single_o >= 1) || (single_o >= 2) {
+                    return ("CG2O6".into(), "Urea / carbamate / carbonate carbonyl carbon".into());
                 }
                 if single_o >= 1 {
                     return ("CG2O2".into(), "Ester / carboxylic acid carbonyl carbon".into());
                 }
                 if n_nbrs >= 1 {
-                    return ("CG2O1".into(), "Amide / urea carbonyl carbon".into());
+                    return ("CG2O1".into(), "Amide carbonyl carbon".into());
                 }
                 if h_count >= 1 {
                     return ("CG2O4".into(), "Aldehyde carbonyl carbon".into());
@@ -264,11 +270,18 @@ fn classify_heavy_atom(mol: &Molecule, idx: usize) -> (String, String) {
                                 && matches!(mol.atoms[nb].element.as_str(), "N" | "O" | "S")
                         })
                         .count();
+                    let double_to_n = nbrs.iter().any(|&(nb, b)| {
+                        mol.atoms[nb].element == "N"
+                            && mol.bonds[b].kekule_order == BondOrder::Double
+                    });
                     if hetero_in_ring >= 2 {
                         return (
                             "CG2R53".into(),
                             "5-membered aromatic carbon between 2 heteroatoms (imidazole/purine)".into(),
                         );
+                    }
+                    if double_to_n {
+                        return ("CG2R52".into(), "5-membered aromatic carbon double-bonded to N".into());
                     }
                     if atom.is_bridgehead {
                         return ("CG2R53".into(), "5-membered aromatic bridgehead carbon".into());
@@ -276,7 +289,18 @@ fn classify_heavy_atom(mol: &Molecule, idx: usize) -> (String, String) {
                     return ("CG2R51".into(), "5-membered aromatic heterocycle carbon".into());
                 }
                 if in_6 {
-                    // Check if bonded to another aromatic 6-ring carbon via exocyclic bond (biphenyl)
+                    // Check amidine/guanidine 6-ring carbon (bonded to >=2 N atoms, e.g. pyrimidine/purine C2/C6)
+                    if n_nbrs >= 2 {
+                        return (
+                            "CG2R64".into(),
+                            "6-ring aromatic amidine/guanidine carbon (between 2+ N)".into(),
+                        );
+                    }
+                    // Check if bonded to F (official CG2R66 = 6-mem aromatic C bound to F)
+                    if nbrs.iter().any(|&(nb, _)| mol.atoms[nb].element == "F") {
+                        return ("CG2R66".into(), "6-ring aromatic carbon bonded to fluorine".into());
+                    }
+                    // Check if bonded to another aromatic 6-ring carbon via exocyclic bond (biphenyl -> CG2R67)
                     let exo_ar6 = nbrs.iter().any(|&(nb, b)| {
                         !mol.bonds[b].in_ring
                             && mol.atoms[nb].element == "C"
@@ -284,25 +308,49 @@ fn classify_heavy_atom(mol: &Molecule, idx: usize) -> (String, String) {
                             && mol.atoms[nb].ring_sizes.contains(&6)
                     });
                     if exo_ar6 {
-                        return ("CG2R66".into(), "Biphenyl-linked 6-ring aromatic carbon".into());
+                        return ("CG2R67".into(), "Biphenyl-linked 6-ring aromatic carbon".into());
                     }
-                    if atom.is_bridgehead {
-                        return ("CG2R62".into(), "Fused 6-ring aromatic junction carbon".into());
+                    // Check if this 6-ring contains a ring carbonyl (uracil/pyridone -> CG2R62)
+                    let ring_has_carbonyl = nbrs.iter().any(|&(nb, b)| {
+                        mol.bonds[b].in_ring
+                            && mol.atoms[nb].element == "C"
+                            && mol.neighbors(nb).iter().any(|&(o, bo)| {
+                                mol.atoms[o].element == "O"
+                                    && mol.bonds[bo].kekule_order == BondOrder::Double
+                            })
+                    });
+                    if ring_has_carbonyl {
+                        return (
+                            "CG2R62".into(),
+                            "6-ring aromatic C adjacent to ring carbonyl (pyridone/uracil)".into(),
+                        );
                     }
                     return ("CG2R61".into(), "6-membered aromatic ring carbon".into());
                 }
             }
 
-            // Non-aromatic sp2 alkene / imine carbon
+            // Non-aromatic sp2 alkene / conjugated diene / imine carbon
             if has_double_bond || atom.degree == 3 {
                 if h_count == 2 {
                     return ("CG2D2".into(), "Terminal alkene =CH2 carbon".into());
                 }
+                // Check if conjugated (single-bonded to another sp2/aromatic carbon)
+                let conjugated = nbrs.iter().any(|&(nb, b)| {
+                    mol.bonds[b].kekule_order == BondOrder::Single
+                        && mol.atoms[nb].element == "C"
+                        && (mol.atoms[nb].is_aromatic || mol.atoms[nb].degree == 3)
+                });
+                if conjugated && h_count == 0 {
+                    return ("CG2DC1".into(), "Conjugated alkene sp2 carbon".into());
+                }
                 return ("CG2D1".into(), "Alkene / sp2 carbon".into());
             }
 
-            // Aliphatic sp3 carbons (including 3-, 4-, 5-membered cyclic aliphatic CGenFF types)
+            // Aliphatic sp3 carbons (including bicyclic bridgehead & 3-, 4-, 5-membered cyclic aliphatic CGenFF types)
             if atom.in_ring {
+                if atom.is_bridgehead && atom.ring_sizes.iter().any(|&s| s <= 5) {
+                    return ("CG3RC1".into(), "Aliphatic bridgehead carbon in bicyclic ring (<=5)".into());
+                }
                 if atom.ring_sizes.contains(&3) {
                     return ("CG3C31".into(), "Cyclopropyl sp3 carbon".into());
                 }
@@ -354,6 +402,20 @@ fn classify_heavy_atom(mol: &Molecule, idx: usize) -> (String, String) {
                     if atom.degree == 3 {
                         return ("NG2R61".into(), "6-ring pyridone/xanthine planar nitrogen".into());
                     }
+                    // Pyrimidine / pyrazine / purine N (=N- in 6-ring with another heteroatom)
+                    let ortho_or_meta_hetero = nbrs.iter().any(|&(nb, _)| {
+                        mol.neighbors(nb).iter().any(|&(n2, _)| {
+                            n2 != idx
+                                && mol.atoms[n2].in_ring
+                                && matches!(mol.atoms[n2].element.as_str(), "N" | "O" | "S")
+                        })
+                    });
+                    if ortho_or_meta_hetero {
+                        return (
+                            "NG2R62".into(),
+                            "6-ring diazine/pyrimidine/purine aromatic nitrogen".into(),
+                        );
+                    }
                     return ("NG2R60".into(), "6-ring pyridine aromatic nitrogen".into());
                 }
             }
@@ -366,6 +428,9 @@ fn classify_heavy_atom(mol: &Molecule, idx: usize) -> (String, String) {
                     })
             });
             if bonded_to_carbonyl {
+                if atom.in_ring && in_5 && !atom.is_aromatic {
+                    return ("NG2R53".into(), "5-ring non-aromatic lactam amide nitrogen".into());
+                }
                 return match h_count {
                     2 => ("NG2S2".into(), "Primary amide nitrogen (-CONH2)".into()),
                     1 => ("NG2S1".into(), "Secondary amide nitrogen (-CONH-)".into()),
@@ -375,9 +440,18 @@ fn classify_heavy_atom(mol: &Molecule, idx: usize) -> (String, String) {
             if atom.formal_charge > 0 {
                 return ("NG3P3".into(), "Protonated ammonium nitrogen".into());
             }
+            if o_nbrs >= 2 {
+                return ("NG2O1".into(), "Nitro group nitrogen (-NO2)".into());
+            }
+            if has_double_bond {
+                return ("NG2D1".into(), "Imine / azo sp2 double-bonded nitrogen (=N-)".into());
+            }
             let bonded_to_aromatic = nbrs.iter().any(|&(nb, _)| mol.atoms[nb].is_aromatic);
             if bonded_to_aromatic && h_count >= 1 {
                 return ("NG2S3".into(), "Aniline / aromatic amine nitrogen".into());
+            }
+            if atom.in_ring && in_5 {
+                return ("NG3C51".into(), "5-membered aliphatic ring amine nitrogen".into());
             }
             match h_count {
                 2 => ("NG321".into(), "Primary aliphatic amine (-NH2)".into()),
@@ -403,18 +477,55 @@ fn classify_heavy_atom(mol: &Molecule, idx: usize) -> (String, String) {
                 return ("OG2D2".into(), "Carboxylate resonant oxygen (-COO-)".into());
             }
             if has_double_bond {
-                let on_ring6_carbonyl = nbrs.iter().any(|&(nb, _)| {
-                    mol.atoms[nb].element == "C"
-                        && mol.atoms[nb].ring_sizes.contains(&6)
+                if nbrs.iter().any(|&(nb, _)| {
+                    mol.atoms[nb].element == "N"
                         && mol
                             .neighbors(nb)
                             .iter()
-                            .any(|&(n2, _)| mol.atoms[n2].element == "N")
-                });
-                if on_ring6_carbonyl {
-                    return ("OG2D4".into(), "6-ring amide / urea / xanthine carbonyl oxygen (=O)".into());
+                            .filter(|&&(o2, _)| mol.atoms[o2].element == "O")
+                            .count()
+                            >= 2
+                }) {
+                    return ("OG2N1".into(), "Nitro group oxygen (-NO2)".into());
+                }
+                if nbrs.iter().any(|&(nb, _)| matches!(mol.atoms[nb].element.as_str(), "S" | "P")) {
+                    return ("OG2P1".into(), "Phosphate / sulfate / sulfone =O oxygen".into());
+                }
+                if let Some(&(c_idx, _)) = nbrs.iter().find(|&&(nb, _)| mol.atoms[nb].element == "C") {
+                    let c_nbrs = mol.neighbors(c_idx);
+                    let c_has_n = c_nbrs.iter().any(|&(n2, _)| mol.atoms[n2].element == "N");
+                    let c_has_single_o = c_nbrs.iter().any(|&(o2, b2)| {
+                        o2 != idx && mol.atoms[o2].element == "O" && mol.bonds[b2].kekule_order == BondOrder::Single
+                    });
+                    let c_has_h = c_nbrs.iter().any(|&(h2, _)| mol.atoms[h2].element == "H");
+                    if mol.atoms[c_idx].is_aromatic && mol.atoms[c_idx].ring_sizes.contains(&6) && c_has_n {
+                        return ("OG2D4".into(), "6-ring aromatic amide / urea / xanthine carbonyl oxygen (=O)".into());
+                    }
+                    if !c_has_n && !c_has_single_o && !c_has_h {
+                        return ("OG2D3".into(), "Ketone carbonyl oxygen (=O)".into());
+                    }
                 }
                 return ("OG2D1".into(), "Carbonyl double-bonded oxygen (=O)".into());
+            }
+            if atom.degree == 1
+                && nbrs.iter().any(|&(nb, _)| {
+                    mol.atoms[nb].element == "N"
+                        && mol
+                            .neighbors(nb)
+                            .iter()
+                            .filter(|&&(o2, _)| mol.atoms[o2].element == "O")
+                            .count()
+                            >= 2
+                })
+            {
+                return ("OG2N1".into(), "Nitro group oxygen (-NO2)".into());
+            }
+            if atom.degree == 1
+                && nbrs
+                    .iter()
+                    .any(|&(nb, _)| matches!(mol.atoms[nb].element.as_str(), "S" | "P"))
+            {
+                return ("OG2P1".into(), "Terminal oxygen on phosphate/sulfate/sulfone".into());
             }
             if h_count >= 1 {
                 return ("OG311".into(), "Hydroxyl / alcohol / acid oxygen (-OH)".into());
@@ -431,6 +542,9 @@ fn classify_heavy_atom(mol: &Molecule, idx: usize) -> (String, String) {
                 return ("OG302".into(), "Ester / lactone alkoxy oxygen (-C(=O)-O-)".into());
             }
             if atom.in_ring {
+                if atom.ring_sizes.contains(&3) {
+                    return ("OG3C31".into(), "3-membered epoxide ring oxygen".into());
+                }
                 if atom.ring_sizes.contains(&5) {
                     return ("OG3C51".into(), "5-membered aliphatic ring ether oxygen".into());
                 }
@@ -444,18 +558,40 @@ fn classify_heavy_atom(mol: &Molecule, idx: usize) -> (String, String) {
             if atom.is_aromatic && in_5 {
                 return ("SG2R50".into(), "5-ring thiophene aromatic sulfur".into());
             }
-            if double_o >= 2 {
-                return ("SG3O1".into(), "Sulfone / sulfonamide sulfur (-SO2-)".into());
+            if has_double_bond && atom.degree == 1 {
+                return ("SG2D1".into(), "Thiocarbonyl double-bonded sulfur (=S)".into());
             }
-            if h_count >= 1 {
-                return ("SG311".into(), "Thiol sulfur (-SH)".into());
+            if double_o >= 2 || o_nbrs >= 2 {
+                if o_nbrs >= 3 {
+                    return ("SG3O1".into(), "Sulfate / sulfonate sulfur (-SO3-)".into());
+                }
+                return ("SG3O2".into(), "Neutral sulfone / sulfonamide sulfur (-SO2-)".into());
             }
-            ("SG301".into(), "Thioether sulfur (-S-)".into())
+            if double_o == 1 || o_nbrs == 1 {
+                return ("SG3O3".into(), "Sulfoxide sulfur (-S(=O)-)".into());
+            }
+            if s_nbrs >= 1 {
+                return ("SG301".into(), "Disulfide sulfur (C-S-S-C)".into());
+            }
+            ("SG311".into(), "Thiol / thioether sulfur (-SH / -S-)".into())
         }
         "P" => ("PG1".into(), "Phosphate / phosphonate phosphorus".into()),
         "F" => {
-            if nbrs.iter().any(|&(nb, _)| mol.atoms[nb].is_aromatic) {
-                ("FGR1".into(), "Aromatic fluorine (Ar-F)".into())
+            if let Some(&(parent, _)) = nbrs.first() {
+                if mol.atoms[parent].is_aromatic {
+                    ("FGR1".into(), "Aromatic fluorine (Ar-F)".into())
+                } else {
+                    let f_count = mol
+                        .neighbors(parent)
+                        .iter()
+                        .filter(|&&(nb, _)| mol.atoms[nb].element == "F")
+                        .count();
+                    match f_count {
+                        3 => ("FGA3".into(), "Trifluoromethyl (-CF3) fluorine".into()),
+                        2 => ("FGA2".into(), "Difluoromethyl (-CF2-) fluorine".into()),
+                        _ => ("FGA1".into(), "Aliphatic monofluoro (C-F) fluorine".into()),
+                    }
+                }
             } else {
                 ("FGA1".into(), "Aliphatic fluorine (C-F)".into())
             }
@@ -497,6 +633,14 @@ fn classify_hydrogen(mol: &Molecule, idx: usize) -> (String, String) {
         "O" | "N" | "S" => {
             if parent.formal_charge > 0 {
                 ("HGP2".into(), "Polar hydrogen on cationic heteroatom".into())
+            } else if parent.element == "S" {
+                ("HGP3".into(), "Polar hydrogen on thiol (-SH)".into())
+            } else if ptype == "NG2S3" {
+                ("HGP4".into(), "Polar hydrogen on conjugated aromatic -NH2".into())
+            } else if ptype == "NG311" {
+                ("HGPAM1".into(), "Polar hydrogen on neutral secondary amine".into())
+            } else if ptype == "NG321" {
+                ("HGPAM2".into(), "Polar hydrogen on neutral primary amine".into())
             } else {
                 ("HGP1".into(), "Polar hydrogen on neutral N/O/S".into())
             }
@@ -504,8 +648,11 @@ fn classify_hydrogen(mol: &Molecule, idx: usize) -> (String, String) {
         "C" => {
             if parent.is_aromatic {
                 if parent.ring_sizes.contains(&5) {
-                    if ptype == "CG2R52" || ptype == "CG2R53" {
-                        ("HGR52".into(), "5-ring aromatic H between 2 heteroatoms".into())
+                    let adj_hetero = mol.neighbors(parent_idx).iter().any(|&(nb, _)| {
+                        nb != idx && matches!(mol.atoms[nb].element.as_str(), "N" | "O" | "S")
+                    });
+                    if ptype == "CG2R52" || ptype == "CG2R53" || adj_hetero {
+                        ("HGR52".into(), "5-ring aromatic H adjacent to heteroatom".into())
                     } else {
                         ("HGR51".into(), "5-ring aromatic heterocycle C-H".into())
                     }
@@ -539,7 +686,7 @@ fn classify_hydrogen(mol: &Molecule, idx: usize) -> (String, String) {
                     "CG321" | "CG324" | "CG3C52" => {
                         ("HGA2".into(), "Aliphatic methylene (-CH2-) hydrogen".into())
                     }
-                    "CG311" | "CG3C51" | "CG3C41" | "CG3C31" => {
+                    "CG311" | "CG3C51" | "CG3C41" | "CG3C31" | "CG3RC1" => {
                         let parent_h_count = mol
                             .neighbors(parent_idx)
                             .iter()

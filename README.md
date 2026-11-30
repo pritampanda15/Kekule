@@ -15,9 +15,9 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
   <img src="https://img.shields.io/badge/Rust-1.80%2B-orange.svg" alt="Rust" />
-  <img src="https://img.shields.io/badge/1M%20PubChem%20Mols-3.99%20min%20(20.4%20GB%20.itp)-30d158.svg" alt="1M PubChem Benchmark" />
-  <img src="https://img.shields.io/badge/Penalty%20%E2%89%A450-74.7%25%20of%201M%20PubChem-0a84ff.svg" alt="74.7% <= 50 penalty" />
-  <img src="https://img.shields.io/badge/Outputs-CHARMM%20%7C%20GROMACS%20%7C%20OpenMM-bf5af2.svg" alt="Outputs" />
+  <img src="https://img.shields.io/badge/CGenFF%205.0%20Typing-92.5%25%20(1%2C649%20RESI)-30d158.svg" alt="92.5% atom typing" />
+  <img src="https://img.shields.io/badge/1M%20PubChem%20Mols-3.99%20min%20(20.4%20GB%20.itp)-0a84ff.svg" alt="1M PubChem Benchmark" />
+  <img src="https://img.shields.io/badge/Verified-GROMACS%20%7C%20OpenMM%208.5-bf5af2.svg" alt="GROMACS & OpenMM Verified" />
 </p>
 
 ---
@@ -25,7 +25,7 @@
 ### Try It Live in Your Browser (Zero Upload, 100% Client-Side Rust WASM)
 👉 **https://pritampanda15.github.io/Kekule/**
 
-Drop any `.mol2`, `.sdf`, or `.pdb` ligand directly into the browser — **Kekulé** runs compiled Rust (`481 KB` WebAssembly) completely locally on your machine with **3D Orbit + 2D Skeletal Diagram** views, real-time 7-stage conversion motion graphics, dark & light themes, and instant downloads for **CHARMM `.str`**, **native GROMACS `.itp` / `.prm` / `.gro`**, **`.kekule.mol2`**, and **OpenMM `.xml`**. Your molecules never leave your browser.
+Drop any `.mol2`, `.sdf`, or `.pdb` ligand — or type any **SMILES** string directly — into the browser. **Kekulé** runs compiled Rust WebAssembly completely locally with a translucent **Liquid Glass UI**, **3D Orbit + 2D Skeletal Diagram** views, interactive **φ / ψ / χ rotatable torsion depictions**, vivid bonded parameter highlighting, real-time 7-stage conversion motion graphics, dark & light themes, **one-click ORCA / GFN2-xTB torsion scans**, and **Batch ZIP** exports for **CHARMM `.str`**, **native GROMACS `.itp` / `.prm` / `.gro` / `topol.top`**, **`.kekule.mol2`**, and **OpenMM `.xml`**. Your molecules never leave your browser.
 
 ---
 
@@ -85,43 +85,79 @@ cargo run --release --bin kekule -- --limit 1000000 --emit-itp bench-sdf Compoun
 
 ---
 
+## Self-Validation & Live MD Engine Verification (GROMACS & OpenMM)
+
+### 1. CHARMM36 CGenFF 5.0 Self-Validation (`kekule benchmark`)
+Evaluated across all **1,649 neutral organic model residues** (`35,266` atoms) in official `top_all36_cgenff.rtf`:
+- **All-Atom Typing Accuracy:** **`92.50%`** (`32,620 / 35,266` exact CGenFF atom-type matches)
+- **Heavy-Atom Typing Accuracy:** **`88.86%`** (`16,257 / 18,296`)
+- **BCI Partial Charge Error:** **`MAE = 0.0504 e`** (`RMSE = 0.1039 e`), with exact integer charge conservation
+
+### 2. Live GROMACS (`gmx grompp` + `gmx mdrun`) & OpenMM (`8.5.1`) Energy Minimization
+Every exported topology — including collinear halogen $\sigma$-hole virtual sites (`LPH` → GROMACS `[ virtual_sites2 ]` and OpenMM `<VirtualSite type="average2">`) — passes strict native compilation and steepest-descent energy minimization:
+
+| Ligand | Virtual Sites (`LPH`) | GROMACS (`gmx grompp` + `mdrun`) | OpenMM `8.5.1` (`ForceField` + `Simulation`) |
+| :--- | :---: | :---: | :---: |
+| **Aspirin** (`ASPIRI`) | `0` | ✅ Pass (`E_min = -123.65 kJ/mol`) | ✅ Pass (`236.25 → 111.68 kJ/mol`, 21 particles) |
+| **Chlorobenzene** (`CHLB`) | **`1` (`CLGR1` + `LPH`)** | ✅ Pass (`E_min = +44.67 kJ/mol`) | ✅ Pass (`45.80 → 45.44 kJ/mol`, 13 particles, **1 vsite**) |
+| **Caffeine** (`CAFF`) | `0` | ✅ Pass (`E_min = +59.62 kJ/mol`) | ✅ Pass (`279.86 → 198.03 kJ/mol`, 24 particles) |
+| **Ethyl 4-Chlorobenzoate** (`ECLB`) | **`1` (`CLGR1` + `LPH`)** | ✅ Pass (`gmx grompp` verified) | ✅ Pass (`89.35 → 74.79 kJ/mol`, 22 particles, **1 vsite**) |
+
+---
+
 ## 7-Stage Pipeline Architecture
 
 | Stage | Module | What It Does |
 | :---: | :--- | :--- |
-| **1** | `graph` (`readmol2`) | Parses `.mol2`, `.sdf`/`.mol` (V2000), and `.pdb`; deduplicates atom names; perceives valence, degree, and formal charge. |
+| **1** | `graph` + `smiles` | Parses `.mol2`, `.sdf`/`.mol` (V2000), `.pdb`, and **pure-Rust SMILES** (with automatic 2D/3D layout & implicit-H addition); generates canonical-style SMILES; deduplicates atom names. |
 | **2** | `rings` (`ringper`) | Discovers elementary SSSR / relevant rings up to size 8, fused ring pairs, and bridgehead junctions (`!RING`). |
 | **3** | `resonance` | Perceives Hückel $(4n+2)$ aromaticity (5- and 6-membered heterocycles) and Kekulizes `ar` bonds into explicit single/double orders. |
-| **4** | `atom_typing` | Deterministic chemical rule-tree atom typer + automatic collinear halogen $\sigma$-hole virtual sites (`LPH` on aromatic Cl/Br/I). |
+| **4** | `atom_typing` | Deterministic chemical rule-tree atom typer (`92.5%` exact across 1,649 CGenFF 5.0 residues) + automatic collinear halogen $\sigma$-hole virtual sites (`LPH` on aromatic Cl/Br/I). |
 | **5** | `bci` | Fits a sparse regularized least-squares Bond-Charge-Increment matrix $(A^T A + \lambda I)\mathbf{b} = A^T(\mathbf{q}_{\text{RTF}} - \mathbf{q}_{\text{formal}})$ directly from public RTF model compounds, guaranteeing exact integer charge conservation. |
-| **6** | `analogy` (`paranalogy`) | O(1) exact parameter lookup + cached, ring-topology-aware analogy search preserving coherent multi-term Fourier dihedral groups (`n = 1..6`). |
-| **7** | `writers` | Directly exports **CHARMM `.str`**, **`.kekule.mol2`**, **native GROMACS `.itp` + `.prm` + `.gro`** (with `[ virtual_sites2 ]`, `funct 5` Urey–Bradley, `funct 9` dihedrals), and **OpenMM `.xml`**. |
+| **6** | `analogy` (`paranalogy`) | O(1) exact parameter lookup + cached, ring-topology-aware analogy search preserving coherent multi-term Fourier dihedral groups (`n = 1..6`), plus rotatable torsion ($\varphi, \psi, \chi$) discovery & barrier analysis. |
+| **7** | `writers` + `qm` | Directly exports **CHARMM `.str`**, **`.kekule.mol2`**, **native GROMACS `.itp` + `.prm` + `.gro` + `topol.top`**, **OpenMM `.xml`**, and **ORCA / GFN2-xTB relaxed torsion-scan inputs**. |
 
 ---
 
 ## Workspace Crates
 
-- **`crates/kekule-core`** — Pure-Rust library (`KekuleEngine`), public RTF/PRM parsers, thread-safe analogy cache, official toppar auto-fetcher, and 1,600+ residue self-validation benchmark. Compiles natively and to `wasm32-unknown-unknown`.
-- **`crates/kekule-cli`** — High-throughput offline CLI (`kekule`) for single ligands, million-molecule streaming `.sdf.gz` benchmarks (`bench-sdf`), toppar caching (`fetch-toppar`), and accuracy validation (`benchmark`).
-- **`crates/kekule-web`** — Single-binary Rust (`axum`) local web server (`kekule-web`) with 3D Orbit + 2D Skeletal Diagram motion-graphics UI and dark/light themes.
+- **`crates/kekule-core`** — Pure-Rust library (`KekuleEngine`), SMILES parser/generator + 2D/3D layout, public RTF/PRM parsers, thread-safe analogy cache, ORCA/xTB QM scan exporter, official toppar auto-fetcher, and MD validation tests. Compiles natively and to `wasm32-unknown-unknown`.
+- **`crates/kekule-cli`** — High-throughput offline CLI (`kekule`) supporting files, presets, **SMILES**, `--qm-scan` ORCA/xTB export, million-molecule streaming `.sdf.gz` benchmarks (`bench-sdf`), toppar caching (`fetch-toppar`), and accuracy validation (`benchmark`).
+- **`crates/kekule-web`** — Single-binary Rust (`axum`) local web server (`kekule-web`) with Liquid Glass UI, 3D Orbit + 2D Skeletal Diagram views, interactive $\varphi/\psi/\chi$ torsion overlays, vivid bonded parameter focus, Batch ZIP export, and dark/light themes.
 - **`crates/kekule-wasm`** — `wasm-bindgen` bindings powering the live zero-backend GitHub Pages web app at **https://pritampanda15.github.io/Kekule/**.
+- **`crates/kekule-py`** — Native Python bindings (`kekule-ff` via PyO3 + `maturin`) with Rayon-parallel batch SDF screening, SMILES parameterization, and QM scan generation.
 
 ---
 
-## Quick Start (Local)
+## Quick Start (CLI, Web App & Python)
 
 ```bash
 # Fetch official public CHARMM36 toppar into ~/.cache/kekule/toppar/
 cargo run --release --bin kekule -- fetch-toppar
 
-# Launch local interactive 3D/2D web app at http://127.0.0.1:8787
+# Launch local interactive 3D/2D Liquid Glass web app at http://127.0.0.1:8787
 cargo run --release --bin kekule-web
 
-# Parameterize any ligand from the command line
-cargo run --release --bin kekule -- path/to/ligand.mol2 --out-dir out_ligand
+# Parameterize any ligand file or SMILES string (+ generate ORCA & xTB torsion scans!)
+cargo run --release --bin kekule -- "CC(=O)Oc1ccccc1C(=O)O aspirin" --qm-scan --out-dir out_aspirin
 
-# Run unit tests
+# Run unit tests + live GROMACS grompp validation
 cargo test --workspace
+```
+
+### Python (`crates/kekule-py`)
+```bash
+pip install maturin && (cd crates/kekule-py && maturin develop --release)
+```
+```python
+import kekule_ff
+
+eng = kekule_ff.KekuleEngine.auto_load()
+out = eng.parameterize_smiles("CC(=O)Oc1ccccc1C(=O)O aspirin")
+print(out.smiles, out.total_charge, out.max_param_penalty)  # 0.000 e, penalty 5.0
+open("aspirin.itp", "w").write(out.gromacs_itp)
+open("aspirin.xml", "w").write(out.openmm_xml)
+qm = out.qm_scan()  # Ready-to-run ORCA & GFN2-xTB relaxed torsion scans
 ```
 
 ---

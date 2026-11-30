@@ -3,16 +3,17 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Kekulé · Pure-Rust Forcefield Engine</title>
+  <title>Kekulé</title>
   <link rel="icon" type="image/png" href="./logo.png" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
-  <!-- Ambient Mesh Gradient Backdrop -->
+  <!-- Ambient Liquid Refraction Backdrop -->
   <div class="ambient-bg" aria-hidden="true">
     <div class="orb orb-1"></div>
     <div class="orb orb-2"></div>
     <div class="orb orb-3"></div>
+    <div class="orb orb-4"></div>
   </div>
 
   <div class="app-shell">
@@ -21,10 +22,7 @@
       <div class="toolbar-left">
         <div class="brand">
           <img src="./logo.png" alt="Kekulé" class="brand-logo" />
-          <div>
-            <div class="brand-title">Kekulé</div>
-            <div class="brand-sub">Pure-Rust 7-Stage Forcefield Engine</div>
-          </div>
+          <div class="brand-title">Kekulé</div>
         </div>
       </div>
 
@@ -75,13 +73,20 @@
             <div class="drop-title">Drop .mol2, .sdf, or .pdb</div>
             <div class="drop-sub">or click to browse · 100% local in Rust</div>
           </div>
+          <div class="smiles-input-row">
+            <input type="text" id="smiles-input" class="smiles-input mono" placeholder="Enter SMILES (e.g. CC(=O)Oc1ccccc1C(=O)O)…" autocomplete="off" spellcheck="false" />
+            <button class="ui-btn primary sm" id="btn-run-smiles" title="Parse SMILES &amp; build 3D/2D structure in pure Rust">Build</button>
+          </div>
           <button class="ui-btn subtle full-width" id="btn-paste-modal">Paste Structure Text…</button>
         </div>
 
         <div class="sidebar-section hidden" id="uploaded-section">
           <div class="section-header-row">
             <div class="section-label" id="uploaded-label">Uploaded Ligands</div>
-            <button class="text-link-btn" id="btn-clear-uploaded" title="Clear uploaded molecules">Clear</button>
+            <div class="section-header-actions">
+              <button class="text-link-btn accent" id="btn-batch-zip" title="Parameterize all uploaded ligands &amp; export ZIP + summary.csv">Batch ZIP</button>
+              <button class="text-link-btn" id="btn-clear-uploaded" title="Clear uploaded molecules">Clear</button>
+            </div>
           </div>
           <div class="ligand-list uploaded-list" id="uploaded-list"></div>
         </div>
@@ -127,6 +132,8 @@
               </div>
               <button class="mini-pill active" id="btn-turntable" title="Toggle smooth 3D orbit">Orbit</button>
               <button class="mini-pill active" id="btn-labels" title="Show atom labels &amp; types">Labels</button>
+              <button class="mini-pill active" id="btn-torsions" title="Depict rotatable dihedral torsions (φ, ψ, χ)">φ/ψ</button>
+              <button class="mini-pill focus-clear hidden" id="btn-clear-focus" title="Clear bonded highlight (Esc)">✕ Clear Focus</button>
               <button class="mini-pill" id="btn-reset-cam" title="Reset camera view">Reset</button>
             </div>
           </div>
@@ -157,6 +164,16 @@
           <div class="progress-track">
             <div class="progress-fill" id="stage-progress-fill"></div>
           </div>
+        </div>
+
+        <!-- Live SMILES & Rotatable Dihedral Torsions (φ / ψ / χ) Bar -->
+        <div class="smiles-bar glass" id="smiles-bar">
+          <div class="smiles-group">
+            <span class="smiles-badge">SMILES</span>
+            <code class="smiles-text mono" id="smiles-display" title="Generated SMILES">—</code>
+            <button class="mini-pill sm-copy" id="btn-copy-smiles" title="Copy SMILES">Copy</button>
+          </div>
+          <div class="torsion-chips" id="torsion-chips"></div>
         </div>
 
         <!-- 7-Stage Interactive Timeline Ribbon -->
@@ -195,6 +212,7 @@
         <div class="tab-panel" id="tab-bonded">
           <div class="sub-tabs" id="bonded-subtabs">
             <button class="sub-pill active" data-btype="dihedrals">Dihedrals</button>
+            <button class="sub-pill" data-btype="torsions">φ/ψ</button>
             <button class="sub-pill" data-btype="angles">Angles</button>
             <button class="sub-pill" data-btype="bonds">Bonds</button>
             <button class="sub-pill" data-btype="impropers">Impropers</button>
@@ -209,6 +227,7 @@
             <button class="fmt-chip" data-fmt="gromacs_itp" data-ext="itp">GROMACS .itp</button>
             <button class="fmt-chip" data-fmt="gromacs_prm" data-ext="prm">GROMACS .prm</button>
             <button class="fmt-chip" data-fmt="gromacs_gro" data-ext="gro">GROMACS .gro</button>
+            <button class="fmt-chip" data-fmt="gromacs_top_snippet" data-ext="top">topol.top</button>
             <button class="fmt-chip" data-fmt="cgenff_mol2" data-ext="kekule.mol2">.kekule.mol2</button>
             <button class="fmt-chip" data-fmt="openmm_xml" data-ext="xml">OpenMM .xml</button>
           </div>
@@ -216,7 +235,8 @@
             <span class="export-meta mono" id="export-meta">—</span>
             <div class="btn-group">
               <button class="ui-btn subtle sm" id="btn-copy-out">Copy</button>
-              <button class="ui-btn primary sm" id="btn-dl-out">Download</button>
+              <button class="ui-btn subtle sm" id="btn-dl-out">File</button>
+              <button class="ui-btn primary sm" id="btn-dl-zip" title="Download all 7 forcefield files in one .zip archive">ZIP All</button>
             </div>
           </div>
           <pre class="code-viewer mono" id="code-viewer"></pre>

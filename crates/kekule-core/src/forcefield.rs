@@ -250,11 +250,11 @@ impl ForceField {
                         }
                     }
                 }
-                "BOND" | "DOUBLE" | "TRIPLE" => {
+                "BOND" | "DOUBLE" | "DOUB" | "TRIPLE" | "TRIP" => {
                     if let Some(resi) = current_resi.as_mut() {
                         let order = match kw.as_str() {
-                            "DOUBLE" => 2,
-                            "TRIPLE" => 3,
+                            "DOUBLE" | "DOUB" => 2,
+                            "TRIPLE" | "TRIP" => 3,
                             _ => 1,
                         };
                         let mut i = 1;

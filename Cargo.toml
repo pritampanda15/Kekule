@@ -6,6 +6,7 @@ members = [
     "crates/kekule-web",
     "crates/kekule-wasm",
 ]
+exclude = ["crates/kekule-py"]
 
 [workspace.package]
 version = "0.1.0"

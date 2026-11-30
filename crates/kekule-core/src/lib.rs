@@ -5,8 +5,10 @@ pub mod benchmark;
 pub mod examples;
 pub mod forcefield;
 pub mod graph;
+pub mod qm;
 pub mod resonance;
 pub mod rings;
+pub mod smiles;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod toppar;
 pub mod writers;
@@ -16,9 +18,11 @@ use atom_typing::{assign_atom_types_and_lone_pairs, AtomTypingSummary};
 use bci::{assign_bci_charges, BciModel, ChargeSummary};
 use forcefield::{ForceField, ForceFieldStats};
 use graph::{parse_molecule, Molecule, ParseError};
+use qm::{compute_rotatable_torsions, RotatableTorsion};
 use resonance::{perceive_resonance_and_kekulize, ResonanceSummary};
 use rings::{perceive_rings, Ring};
 use serde::{Deserialize, Serialize};
+use smiles::molecule_to_smiles;
 use writers::{generate_all_outputs, write_gromacs_itp, GeneratedOutputs};
 
 struct Timer {
@@ -60,11 +64,13 @@ pub struct StageTiming {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ParameterizationResult {
     pub molecule: Molecule,
+    pub smiles: String,
     pub rings: Vec<Ring>,
     pub resonance: ResonanceSummary,
     pub atom_typing: AtomTypingSummary,
     pub charges: ChargeSummary,
     pub bonded: BondedParameters,
+    pub rotatable_torsions: Vec<RotatableTorsion>,
     pub outputs: GeneratedOutputs,
     pub stages: Vec<StageTiming>,
     pub total_duration_us: u64,
@@ -394,14 +400,18 @@ impl KekuleEngine {
         });
 
         let total_duration_us = total_start.elapsed_us();
+        let smiles = molecule_to_smiles(&mol);
+        let rotatable_torsions = compute_rotatable_torsions(&mol, &bonded);
 
         Ok(ParameterizationResult {
             molecule: mol,
+            smiles,
             rings,
             resonance,
             atom_typing,
             charges,
             bonded,
+            rotatable_torsions,
             outputs,
             stages,
             total_duration_us,
@@ -488,6 +498,59 @@ mod tests {
             assert!(!res.outputs.charmm_str.is_empty());
             assert!(!res.outputs.gromacs_itp.is_empty());
             assert!(!res.outputs.openmm_xml.is_empty());
+            assert!(!res.outputs.gromacs_top_snippet.is_empty());
+            assert!(!res.smiles.is_empty());
         }
+    }
+
+    #[test]
+    fn test_pure_rust_smiles_parser_layout_and_qm_scan() {
+        let engine = KekuleEngine::builtin();
+        let cases = [
+            ("aspirin", "CC(=O)Oc1ccccc1C(=O)O aspirin", 21usize),
+            ("caffeine", "Cn1cnc2c1c(=O)n(C)c(=O)n2C caffeine", 24usize),
+            ("chlorobenzene", "Clc1ccccc1 chlb", 13usize), // 12 real + 1 LPH
+            ("ibuprofen", "CC(C)Cc1ccc(C(C)C(=O)O)cc1 ibup", 33usize),
+        ];
+        for (label, smi, expected_atoms) in cases {
+            let res = engine
+                .parameterize(smi, None)
+                .unwrap_or_else(|e| panic!("SMILES '{}' failed: {}", label, e));
+            assert_eq!(
+                res.molecule.atoms.len(),
+                expected_atoms,
+                "{}: unexpected atom count (got {}, expected {})",
+                label,
+                res.molecule.atoms.len(),
+                expected_atoms
+            );
+            assert!(
+                res.charges.total_charge.abs() < 1e-6,
+                "{}: charge not conserved: {}",
+                label,
+                res.charges.total_charge
+            );
+            assert!(!res.smiles.is_empty(), "{}: empty generated SMILES", label);
+
+            // Verify QM torsion scan generation on first dihedral
+            if let Some(d) = res.bonded.dihedrals.first() {
+                let qm = qm::generate_qm_torsion_scan(&res.molecule, d.atoms, d.types.clone(), 24);
+                assert!(qm.orca_inp.contains("! B3LYP D3BJ def2-SVP"));
+                assert!(qm.orca_inp.contains("%geom"));
+                assert!(qm.xtb_inp.contains("$scan"));
+                assert!(!qm.xyz.contains("LP"));
+            }
+        }
+
+        // Verify aspirin has rotatable φ/ψ torsions
+        let asp = engine
+            .parameterize("CC(=O)Oc1ccccc1C(=O)O aspirin", None)
+            .unwrap();
+        assert!(
+            asp.rotatable_torsions.len() >= 2,
+            "aspirin should have at least φ and ψ torsions"
+        );
+        assert!(asp.rotatable_torsions[0].label.starts_with('φ'));
+        assert!(asp.rotatable_torsions[1].label.starts_with('ψ'));
     }
 }

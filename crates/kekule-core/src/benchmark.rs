@@ -210,6 +210,8 @@ fn infer_rtf_bond_orders_from_degrees(mol: &mut Molecule) {
         let (da, db) = (mol.atoms[a].degree, mol.atoms[b].degree);
         if (ea == "C" && da == 3 && matches!(eb, "O" | "S") && db == 1)
             || (eb == "C" && db == 3 && matches!(ea, "O" | "S") && da == 1)
+            || (matches!(ea, "S" | "P") && da >= 3 && eb == "O" && db == 1)
+            || (matches!(eb, "S" | "P") && db >= 3 && ea == "O" && da == 1)
         {
             mol.bonds[i].input_order = BondOrder::Double;
             mol.bonds[i].kekule_order = BondOrder::Double;

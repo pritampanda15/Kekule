@@ -51,6 +51,10 @@ struct Cli {
     /// Emit full 7-stage telemetry JSON alongside output files
     #[arg(long)]
     json: bool,
+
+    /// Generate ORCA & GFN2-xTB relaxed torsion-scan inputs for high-penalty (>50) or top-penalty dihedrals
+    #[arg(long)]
+    qm_scan: bool,
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -131,9 +135,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .find(|e| e.id.eq_ignore_ascii_case(&cli.input))
     {
         (ex.content.to_string(), Some(format!("{}.{}", ex.id, ex.format)))
+    } else if kekule_core::smiles::looks_like_smiles(cli.input.trim()) {
+        (cli.input.trim().to_string(), Some("input.smi".to_string()))
     } else {
         return Err(format!(
-            "Input '{}' not found as file, preset (ethyl_chlorobenzoate, aspirin, caffeine, ibuprofen, chlorobenzene), or command (fetch-toppar, benchmark, bench-sdf)",
+            "Input '{}' not found as file, SMILES string, preset (ethyl_chlorobenzoate, aspirin, caffeine, ibuprofen, chlorobenzene), or command (fetch-toppar, benchmark, bench-sdf)",
             cli.input
         )
         .into());
@@ -151,12 +157,59 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::write(cli.out_dir.join(format!("{}.itp", stem)), &res.outputs.gromacs_itp)?;
     fs::write(cli.out_dir.join(format!("{}.prm", stem)), &res.outputs.gromacs_prm)?;
     fs::write(cli.out_dir.join(format!("{}.gro", stem)), &res.outputs.gromacs_gro)?;
+    fs::write(
+        cli.out_dir.join(format!("{}_topol.top", stem)),
+        &res.outputs.gromacs_top_snippet,
+    )?;
     fs::write(cli.out_dir.join(format!("{}.xml", stem)), &res.outputs.openmm_xml)?;
     if cli.json {
         fs::write(
             cli.out_dir.join(format!("{}.telemetry.json", stem)),
             serde_json::to_string_pretty(&res)?,
         )?;
+    }
+
+    if cli.qm_scan {
+        let high_pen: Vec<_> = res
+            .bonded
+            .dihedrals
+            .iter()
+            .filter(|d| d.penalty > 50.0)
+            .collect();
+        let targets: Vec<_> = if !high_pen.is_empty() {
+            high_pen
+        } else {
+            res.bonded
+                .dihedrals
+                .iter()
+                .max_by(|a, b| a.penalty.total_cmp(&b.penalty))
+                .into_iter()
+                .collect()
+        };
+        for (idx, dih) in targets.iter().enumerate() {
+            let bundle = kekule_core::qm::generate_qm_torsion_scan(
+                &res.molecule,
+                dih.atoms,
+                dih.types.clone(),
+                24,
+            );
+            let tag = format!("{}_dih{}", stem, idx + 1);
+            fs::write(cli.out_dir.join(format!("{}_orca.inp", tag)), &bundle.orca_inp)?;
+            fs::write(cli.out_dir.join(format!("{}_xtb.inp", tag)), &bundle.xtb_inp)?;
+            fs::write(cli.out_dir.join(format!("{}.xyz", tag)), &bundle.xyz)?;
+            println!(
+                "  QM Scan #{}: {}-{}-{}-{} (penalty {:.1}) -> {}_orca.inp, {}_xtb.inp, {}.xyz",
+                idx + 1,
+                bundle.dihedral_names[0],
+                bundle.dihedral_names[1],
+                bundle.dihedral_names[2],
+                bundle.dihedral_names[3],
+                dih.penalty,
+                tag,
+                tag,
+                tag
+            );
+        }
     }
 
     println!(
@@ -168,6 +221,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         res.molecule.bonds.len(),
         res.atom_typing.lone_pairs.len()
     );
+    println!("  SMILES: {}", res.smiles);
+    if !res.rotatable_torsions.is_empty() {
+        let t_str = res
+            .rotatable_torsions
+            .iter()
+            .map(|t| format!("{}={:+.1}° (ΔE={:.1} kcal/mol)", t.label, t.angle_deg, t.barrier_kcal))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        println!("  Torsions: {}", t_str);
+    }
     for st in &res.stages {
         println!(
             "  Stage {}: {:<24} [{:4} µs]  {}",
@@ -175,7 +238,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     println!(
-        "Wrote {}.{{str,kekule.mol2,itp,prm,gro,xml}} -> {}",
+        "Wrote {}.{{str,kekule.mol2,itp,prm,gro,xml}} + {}_topol.top -> {}",
+        stem,
         stem,
         cli.out_dir.display()
     );

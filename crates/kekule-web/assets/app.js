@@ -58,16 +58,20 @@ const state = {
   zoom: 1.0,
   turntable: true,
   showLabels: true,
+  showTorsions: true,
   dragging: false,
   dragLast: { x: 0, y: 0 },
+  dragMoved: false,
   hoveredAtomIdx: -1,
   projectedAtoms: [],
+  torsionHitboxes: [],
 
   // Inspector UI state
   activeBondedSubtab: 'dihedrals',
   activeExportFmt: 'charmm_str',
   activeExportExt: 'str',
   highlightedDihedral: null,
+  selectedBonded: null, // { kind, key, atoms, label, detail, penalty, obj }
 };
 
 // DOM References
@@ -244,6 +248,23 @@ function splitUploadedRecords(content, filename) {
     }
   }
 
+  // Single SMILES string (single non-empty line, no MOL2/SDF/PDB headers)
+  if (lower.endsWith('.smi') || lower.endsWith('.smiles') || (!trimmed.includes('\n') && !trimmed.startsWith('ATOM') && !trimmed.startsWith('HETATM'))) {
+    const parts = trimmed.split(/\s+/);
+    const smi = parts[0];
+    const name = parts[1] || (smi.length > 14 ? `${smi.slice(0, 12)}…` : smi);
+    return [{
+      id: `up_${Date.now()}_0`,
+      name,
+      subtitle: 'SMILES · 2D/3D Rust layout',
+      formula: 'SMILES',
+      format: 'smi',
+      filename: 'input.smi',
+      content: trimmed,
+      maxPenalty: null,
+    }];
+  }
+
   // Single PDB / generic upload
   const baseName = (filename || 'Uploaded').replace(/\.[^.]+$/, '');
   return [{
@@ -254,6 +275,7 @@ function splitUploadedRecords(content, filename) {
     format: lower.endsWith('.pdb') ? 'pdb' : 'mol2',
     filename: filename || 'uploaded.mol2',
     content: trimmed,
+    maxPenalty: null,
   }];
 }
 
@@ -278,10 +300,18 @@ function renderUploadedList() {
     btn.className = 'ligand-item';
     btn.dataset.id = item.id;
     btn.classList.toggle('active', state.activeExampleId === item.id);
+    let penHtml = '';
+    if (typeof item.maxPenalty === 'number') {
+      const pClass = item.maxPenalty < 10 ? 'pen-low' : item.maxPenalty < 50 ? 'pen-mid' : 'pen-high';
+      penHtml = `<span class="pen-pill ${pClass}">${item.maxPenalty === 0 ? '0.0' : item.maxPenalty.toFixed(1)}</span>`;
+    }
     btn.innerHTML = `
       <div class="lig-top">
         <span class="lig-name">${escapeHtml(item.name)}</span>
-        <span class="lig-formula mono">${escapeHtml(item.formula)}</span>
+        <span class="lig-badges">
+          ${penHtml}
+          <span class="lig-formula mono">${escapeHtml(item.formula)}</span>
+        </span>
       </div>
       <div class="lig-sub">${escapeHtml(item.subtitle)}</div>
     `;
@@ -330,10 +360,21 @@ async function runParameterization(content, filename) {
       }
     }
     state.result = data;
+    state.selectedBonded = null;
+    updateClearFocusButton();
     state.highlightedDihedral = pickFeaturedDihedral(data);
     state.panX = 0;
     state.panY = 0;
+
+    // Stamp live max penalty badge onto matching uploaded sidebar item
+    const activeUpload = state.uploaded.find((u) => u.id === state.activeExampleId);
+    if (activeUpload) {
+      activeUpload.maxPenalty = Math.max(data.charges.max_charge_penalty, data.bonded.max_param_penalty);
+      renderUploadedList();
+    }
+
     updateSidebarMetrics(data);
+    renderSmilesAndTorsionsBar(data);
     buildTimelineRibbon(data);
     renderAtomsTable(data);
     renderBondedList(data);
@@ -471,39 +512,234 @@ function renderAtomsTable(res) {
   }
 }
 
+function updateClearFocusButton() {
+  const btn = document.getElementById('btn-clear-focus');
+  if (btn) btn.classList.toggle('hidden', !state.selectedBonded);
+}
+
+function setSelectedBonded(sel) {
+  if (sel && state.selectedBonded && state.selectedBonded.key === sel.key) {
+    state.selectedBonded = null;
+  } else {
+    state.selectedBonded = sel;
+  }
+  updateClearFocusButton();
+  if (state.selectedBonded) {
+    if (state.currentStage < 6) {
+      jumpToStage(7);
+    }
+    if (state.selectedBonded.dihedralObj) {
+      state.highlightedDihedral = state.selectedBonded.dihedralObj;
+      syncStageHUD();
+      document.getElementById('fourier-hud').classList.add('visible');
+    }
+  }
+  if (state.result) {
+    renderBondedList(state.result);
+    renderSmilesAndTorsionsBar(state.result);
+  }
+}
+
+function findDihedralForAtoms(res, atoms4) {
+  if (!res || !res.bonded || !res.bonded.dihedrals) return null;
+  const [a, b, c, d] = atoms4;
+  return (
+    res.bonded.dihedrals.find(
+      (x) =>
+        (x.atoms[0] === a && x.atoms[1] === b && x.atoms[2] === c && x.atoms[3] === d) ||
+        (x.atoms[3] === a && x.atoms[2] === b && x.atoms[1] === c && x.atoms[0] === d)
+    ) ||
+    res.bonded.dihedrals.find(
+      (x) => (x.atoms[1] === b && x.atoms[2] === c) || (x.atoms[1] === c && x.atoms[2] === b)
+    ) ||
+    null
+  );
+}
+
+function renderSmilesAndTorsionsBar(res) {
+  const smiEl = document.getElementById('smiles-display');
+  if (smiEl) {
+    smiEl.textContent = res.smiles || '—';
+    smiEl.title = res.smiles || '';
+  }
+  const chipsEl = document.getElementById('torsion-chips');
+  if (!chipsEl) return;
+  chipsEl.innerHTML = '';
+  const torsions = res.rotatable_torsions || [];
+  if (torsions.length === 0) {
+    chipsEl.innerHTML = '<span class="mono" style="font-size:10px;color:var(--text-tertiary)">Rigid ring system (0 rotatable torsions)</span>';
+    return;
+  }
+  for (const tor of torsions) {
+    const key = `tor:${tor.atoms.join('-')}`;
+    const btn = document.createElement('button');
+    btn.className = 'torsion-chip';
+    btn.classList.toggle('active', state.selectedBonded?.key === key);
+    btn.title = `${tor.label} (${tor.atom_names.join('–')}) · ${tor.role} · ΔE = ${tor.barrier_kcal.toFixed(1)} kcal/mol`;
+    btn.textContent = `${tor.label} ${tor.angle_deg >= 0 ? '+' : ''}${tor.angle_deg.toFixed(0)}°`;
+    btn.addEventListener('click', () => {
+      const dihObj = findDihedralForAtoms(res, tor.atoms);
+      setSelectedBonded({
+        kind: 'dihedral',
+        key,
+        atoms: tor.atoms,
+        label: `${tor.label} = ${tor.angle_deg >= 0 ? '+' : ''}${tor.angle_deg.toFixed(1)}°`,
+        detail: `${tor.role} · ΔE ${tor.barrier_kcal.toFixed(1)} kcal/mol`,
+        penalty: tor.penalty,
+        dihedralObj: dihObj,
+      });
+    });
+    chipsEl.appendChild(btn);
+  }
+}
+
+async function exportQmScan(atoms, types, engineKind) {
+  if (!state.result) return;
+  try {
+    let bundle;
+    if (state.runtimeMode === 'wasm' && state.wasmEngine) {
+      const jsonStr = state.wasmEngine.generate_qm_scan(
+        JSON.stringify(state.result.molecule),
+        atoms[0],
+        atoms[1],
+        atoms[2],
+        atoms[3],
+        JSON.stringify(types),
+        24
+      );
+      bundle = JSON.parse(jsonStr);
+    } else {
+      const res = await fetch('./api/qm-scan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          molecule: state.result.molecule,
+          atoms,
+          types,
+          steps: 24,
+        }),
+      });
+      bundle = await res.json();
+    }
+    const tag = `${state.result.molecule.name}_${bundle.dihedral_names.join('_')}`;
+    if (engineKind === 'orca') {
+      downloadTextFile(`${tag}_orca_scan.inp`, bundle.orca_inp);
+    } else {
+      const blob = buildZipBlob([
+        { name: `${tag}_xtb_scan.inp`, content: bundle.xtb_inp },
+        { name: `${tag}_scan.xyz`, content: bundle.xyz },
+      ]);
+      downloadBlob(`${tag}_xtb_scan.zip`, blob);
+    }
+  } catch (err) {
+    alert(`QM scan export failed: ${err}`);
+  }
+}
+
 function renderBondedList(res) {
   const container = document.getElementById('bonded-list');
   container.innerHTML = '';
   const mode = state.activeBondedSubtab;
 
-  if (mode === 'dihedrals') {
-    const sorted = [...res.bonded.dihedrals].sort((a, b) => b.penalty - a.penalty);
-    for (const d of sorted) {
+  if (mode === 'torsions') {
+    const torsions = res.rotatable_torsions || [];
+    if (torsions.length === 0) {
+      container.innerHTML = '<div class="bonded-card"><div class="bc-atoms">No rotatable non-ring single bonds in this rigid scaffold.</div></div>';
+      return;
+    }
+    for (const tor of torsions) {
+      const key = `tor:${tor.atoms.join('-')}`;
       const card = document.createElement('div');
       card.className = 'bonded-card';
+      card.classList.toggle('selected', state.selectedBonded?.key === key);
+      const pClass = tor.penalty < 10 ? 'pen-low' : tor.penalty < 50 ? 'pen-mid' : 'pen-high';
+      const warnClass = tor.penalty > 50 ? 'warn' : '';
+      card.innerHTML = `
+        <div class="bc-top">
+          <span class="bc-types">${escapeHtml(tor.label)} · ${tor.atom_names.join('–')}</span>
+          <span class="pen-pill ${pClass}">PEN ${tor.penalty.toFixed(1)}</span>
+        </div>
+        <div class="bc-atoms">${escapeHtml(tor.role)} · ${tor.types.join('–')}</div>
+        <div class="bc-vals">Angle = ${tor.angle_deg >= 0 ? '+' : ''}${tor.angle_deg.toFixed(1)}° · Barrier ΔE = ${tor.barrier_kcal.toFixed(2)} kcal/mol</div>
+        <div class="bc-actions">
+          <button class="qm-btn ${warnClass}" data-qm="orca">ORCA Scan</button>
+          <button class="qm-btn ${warnClass}" data-qm="xtb">xTB Scan</button>
+        </div>
+      `;
+      card.querySelector('[data-qm="orca"]').addEventListener('click', (e) => {
+        e.stopPropagation();
+        exportQmScan(tor.atoms, tor.types, 'orca');
+      });
+      card.querySelector('[data-qm="xtb"]').addEventListener('click', (e) => {
+        e.stopPropagation();
+        exportQmScan(tor.atoms, tor.types, 'xtb');
+      });
+      card.addEventListener('click', () => {
+        const dihObj = findDihedralForAtoms(res, tor.atoms);
+        setSelectedBonded({
+          kind: 'dihedral',
+          key,
+          atoms: tor.atoms,
+          label: `${tor.label} = ${tor.angle_deg >= 0 ? '+' : ''}${tor.angle_deg.toFixed(1)}°`,
+          detail: `${tor.role} · ΔE ${tor.barrier_kcal.toFixed(1)} kcal/mol`,
+          penalty: tor.penalty,
+          dihedralObj: dihObj,
+        });
+      });
+      container.appendChild(card);
+    }
+  } else if (mode === 'dihedrals') {
+    const sorted = [...res.bonded.dihedrals].sort((a, b) => b.penalty - a.penalty);
+    for (const d of sorted) {
+      const key = `dih:${d.atoms.join('-')}`;
+      const card = document.createElement('div');
+      card.className = 'bonded-card';
+      card.classList.toggle('selected', state.selectedBonded?.key === key);
       const pClass = d.penalty < 10 ? 'pen-low' : d.penalty < 50 ? 'pen-mid' : 'pen-high';
+      const warnClass = d.penalty > 50 ? 'warn' : '';
       const termsStr = d.terms.map((t) => `n=${t.n}: k=${t.kchi.toFixed(2)}, δ=${t.delta.toFixed(0)}°`).join('  |  ');
+      const liveAng = computeDihedralAngleDeg(res.molecule, d.atoms);
       card.innerHTML = `
         <div class="bc-top">
           <span class="bc-types">${d.types.join(' – ')}</span>
           <span class="pen-pill ${pClass}">${d.exact ? 'EXACT' : `PEN ${d.penalty.toFixed(1)}`}</span>
         </div>
-        <div class="bc-atoms">${d.atom_names.join('–')} · ${d.terms.length} Fourier term(s)</div>
+        <div class="bc-atoms">${d.atom_names.join('–')} · φ = ${liveAng >= 0 ? '+' : ''}${liveAng.toFixed(1)}° · ${d.terms.length} term(s)</div>
         <div class="bc-vals">${termsStr}</div>
         ${d.source_types ? `<div class="bc-analog">Analog ← ${d.source_types.join('–')}</div>` : ''}
+        <div class="bc-actions">
+          <button class="qm-btn ${warnClass}" data-qm="orca">ORCA Scan</button>
+          <button class="qm-btn ${warnClass}" data-qm="xtb">xTB Scan</button>
+        </div>
       `;
+      card.querySelector('[data-qm="orca"]').addEventListener('click', (e) => {
+        e.stopPropagation();
+        exportQmScan(d.atoms, d.types, 'orca');
+      });
+      card.querySelector('[data-qm="xtb"]').addEventListener('click', (e) => {
+        e.stopPropagation();
+        exportQmScan(d.atoms, d.types, 'xtb');
+      });
       card.addEventListener('click', () => {
-        state.highlightedDihedral = d;
-        syncStageHUD();
-        document.getElementById('fourier-hud').classList.add('visible');
+        setSelectedBonded({
+          kind: 'dihedral',
+          key,
+          atoms: d.atoms,
+          label: `φ = ${liveAng >= 0 ? '+' : ''}${liveAng.toFixed(1)}°`,
+          detail: `${d.atom_names.join('–')} (${d.types.join('–')})`,
+          penalty: d.penalty,
+          dihedralObj: d,
+        });
       });
       container.appendChild(card);
     }
   } else if (mode === 'angles') {
     const sorted = [...res.bonded.angles].sort((a, b) => b.penalty - a.penalty);
     for (const a of sorted) {
+      const key = `ang:${a.atoms.join('-')}`;
       const card = document.createElement('div');
       card.className = 'bonded-card';
+      card.classList.toggle('selected', state.selectedBonded?.key === key);
       const pClass = a.penalty < 10 ? 'pen-low' : a.penalty < 50 ? 'pen-mid' : 'pen-high';
       card.innerHTML = `
         <div class="bc-top">
@@ -514,13 +750,25 @@ function renderBondedList(res) {
         <div class="bc-vals">θ₀=${a.theta0.toFixed(1)}° · kθ=${a.ktheta.toFixed(1)}${a.kub > 0 ? ` · UB(${a.kub.toFixed(1)}, ${a.s0.toFixed(3)}Å)` : ''}</div>
         ${a.source_types ? `<div class="bc-analog">Analog ← ${a.source_types.join('–')}</div>` : ''}
       `;
+      card.addEventListener('click', () => {
+        setSelectedBonded({
+          kind: 'angle',
+          key,
+          atoms: a.atoms,
+          label: `θ₀ = ${a.theta0.toFixed(1)}°`,
+          detail: `${a.atom_names.join('–')} · kθ=${a.ktheta.toFixed(1)}`,
+          penalty: a.penalty,
+        });
+      });
       container.appendChild(card);
     }
   } else if (mode === 'bonds') {
     const sorted = [...res.bonded.bonds].sort((a, b) => b.penalty - a.penalty);
     for (const b of sorted) {
+      const key = `bnd:${b.atoms.join('-')}`;
       const card = document.createElement('div');
       card.className = 'bonded-card';
+      card.classList.toggle('selected', state.selectedBonded?.key === key);
       const pClass = b.penalty < 10 ? 'pen-low' : b.penalty < 50 ? 'pen-mid' : 'pen-high';
       card.innerHTML = `
         <div class="bc-top">
@@ -531,12 +779,24 @@ function renderBondedList(res) {
         <div class="bc-vals">b₀=${b.b0.toFixed(4)} Å · kb=${b.kb.toFixed(1)} kcal/mol/Å²</div>
         ${b.source_types ? `<div class="bc-analog">Analog ← ${b.source_types.join('–')}</div>` : ''}
       `;
+      card.addEventListener('click', () => {
+        setSelectedBonded({
+          kind: 'bond',
+          key,
+          atoms: b.atoms,
+          label: `b₀ = ${b.b0.toFixed(3)} Å`,
+          detail: `${b.atom_names.join('–')} · kb=${b.kb.toFixed(1)}`,
+          penalty: b.penalty,
+        });
+      });
       container.appendChild(card);
     }
   } else {
     for (const im of res.bonded.impropers) {
+      const key = `imp:${im.atoms.join('-')}`;
       const card = document.createElement('div');
       card.className = 'bonded-card';
+      card.classList.toggle('selected', state.selectedBonded?.key === key);
       const pClass = im.penalty < 10 ? 'pen-low' : im.penalty < 50 ? 'pen-mid' : 'pen-high';
       card.innerHTML = `
         <div class="bc-top">
@@ -546,9 +806,36 @@ function renderBondedList(res) {
         <div class="bc-atoms">Planar sp² center: ${im.atom_names.join(' ')}</div>
         <div class="bc-vals">kψ=${im.kpsi.toFixed(1)} · ψ₀=${im.psi0.toFixed(1)}°</div>
       `;
+      card.addEventListener('click', () => {
+        setSelectedBonded({
+          kind: 'improper',
+          key,
+          atoms: im.atoms,
+          label: `ψ₀ = ${im.psi0.toFixed(1)}°`,
+          detail: `Planar center ${im.atom_names[0]} (${im.types.join('–')})`,
+          penalty: im.penalty,
+        });
+      });
       container.appendChild(card);
     }
   }
+}
+
+function computeDihedralAngleDeg(mol, atoms4) {
+  const [i, j, k, l] = atoms4;
+  const p0 = mol.atoms[i], p1 = mol.atoms[j], p2 = mol.atoms[k], p3 = mol.atoms[l];
+  if (!p0 || !p1 || !p2 || !p3) return 0;
+  const b0 = [p0.x - p1.x, p0.y - p1.y, p0.z - p1.z];
+  const b1 = [p2.x - p1.x, p2.y - p1.y, p2.z - p1.z];
+  const b2 = [p3.x - p2.x, p3.y - p2.y, p3.z - p2.z];
+  const len = Math.hypot(b1[0], b1[1], b1[2]) || 1e-8;
+  const u1 = [b1[0] / len, b1[1] / len, b1[2] / len];
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const d0 = dot(b0, u1), d2 = dot(b2, u1);
+  const v = [b0[0] - d0 * u1[0], b0[1] - d0 * u1[1], b0[2] - d0 * u1[2]];
+  const w = [b2[0] - d2 * u1[0], b2[1] - d2 * u1[1], b2[2] - d2 * u1[2]];
+  return (Math.atan2(dot(cross(u1, v), w), dot(v, w)) * 180) / Math.PI;
 }
 
 function renderExportCode(res) {
@@ -845,11 +1132,15 @@ function drawScene() {
     });
   }
 
-  // STAGE 6+: Highlight active torsion path
-  if (stage >= 6 && state.highlightedDihedral) {
+  // Build active bonded focus lookup set (when user clicks any Bond / Angle / Dihedral / Improper / φ-ψ Torsion)
+  const focusSel = state.selectedBonded;
+  const focusAtomSet = focusSel ? new Set(focusSel.atoms) : null;
+
+  // STAGE 6+ subtle ambient featured dihedral glow (only when NO explicit bonded selection is active)
+  if (!focusSel && stage >= 6 && state.highlightedDihedral) {
     const [i0, i1, i2, i3] = state.highlightedDihedral.atoms;
     if (proj[i0] && proj[i1] && proj[i2] && proj[i3]) {
-      const glow = stage === 6 ? 0.72 + 0.28 * Math.sin(t * 6) : 0.5;
+      const glow = stage === 6 ? 0.72 + 0.28 * Math.sin(t * 6) : 0.42;
       ctx.save();
       ctx.strokeStyle = pal.torsionGlow(glow);
       ctx.lineWidth = is2D ? 9 : 8;
@@ -946,7 +1237,10 @@ function drawScene() {
 
     ctx.strokeStyle = strokeColor;
     ctx.lineCap = 'round';
-    if (is2D && isCH) {
+    const bondInFocus = focusAtomSet ? (focusAtomSet.has(b.a) && focusAtomSet.has(b.b)) : true;
+    if (focusAtomSet && !bondInFocus) {
+      ctx.globalAlpha = 0.22;
+    } else if (is2D && isCH) {
       ctx.globalAlpha = 0.48;
     }
 
@@ -1077,19 +1371,348 @@ function drawScene() {
     }
   }
 
+  // Draw Ultra-Vivid Bonded Parameter Highlight UNDER atoms (neon ribbons, angle sector, planarity triangle)
+  if (focusSel) {
+    drawSelectedBondedHighlightUnder(proj, mol, focusSel, t, pal);
+  }
+
   // Draw Atoms: 2D Skeletal Publication Style vs 3D Glassy Spheres
   if (is2D) {
-    drawAtoms2DSkeletal(proj, mol, stage, prog, pal);
+    drawAtoms2DSkeletal(proj, mol, stage, prog, pal, focusAtomSet);
   } else {
-    drawAtoms3DSpheres(proj, mol, stage, prog, pal);
+    drawAtoms3DSpheres(proj, mol, stage, prog, pal, focusAtomSet);
+  }
+
+  // Draw On-Canvas Rotatable Torsion Overlay (φ, ψ, χ) & Bonded Highlight Badges ABOVE atoms
+  state.torsionHitboxes = [];
+  if (state.showTorsions && stage >= 4 && res.rotatable_torsions && res.rotatable_torsions.length > 0) {
+    drawRotatableTorsionsOverlay(proj, res, t, pal, focusSel);
+  }
+  if (focusSel) {
+    drawSelectedBondedHighlightOver(proj, mol, focusSel, t, pal);
   }
 }
 
-function drawAtoms2DSkeletal(proj, mol, stage, prog, pal) {
+function drawGlowingRibbonPath(pts, colorOuter, colorMid, colorCore, t, widthScale = 1.0) {
+  if (pts.length < 2) return;
+  const pulse = 0.84 + 0.16 * Math.sin(t * 6.5);
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  // Layer 1: Wide outer neon halo
+  ctx.shadowColor = colorOuter;
+  ctx.shadowBlur = 22 * pulse;
+  ctx.strokeStyle = colorOuter;
+  ctx.lineWidth = 22 * widthScale * pulse;
+  ctx.beginPath();
+  pts.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.sx, p.sy) : ctx.lineTo(p.sx, p.sy)));
+  ctx.stroke();
+
+  // Layer 2: Crisp vivid mid ribbon
+  ctx.shadowBlur = 10;
+  ctx.strokeStyle = colorMid;
+  ctx.lineWidth = 10.5 * widthScale;
+  ctx.beginPath();
+  pts.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.sx, p.sy) : ctx.lineTo(p.sx, p.sy)));
+  ctx.stroke();
+
+  // Layer 3: Hot bright inner core
+  ctx.shadowBlur = 0;
+  ctx.strokeStyle = colorCore;
+  ctx.lineWidth = 3.8 * widthScale;
+  ctx.beginPath();
+  pts.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.sx, p.sy) : ctx.lineTo(p.sx, p.sy)));
+  ctx.stroke();
+
+  // Layer 4: Animated flowing energy dashes
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 2.0;
+  ctx.setLineDash([7, 9]);
+  ctx.lineDashOffset = -t * 42;
+  ctx.beginPath();
+  pts.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.sx, p.sy) : ctx.lineTo(p.sx, p.sy)));
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+function drawSelectedBondedHighlightUnder(proj, mol, sel, t, pal) {
+  const pts = sel.atoms.map((idx) => proj[idx]).filter(Boolean);
+  if (pts.length < 2) return;
+
+  if (sel.kind === 'bond' && pts.length >= 2) {
+    drawGlowingRibbonPath(
+      [pts[0], pts[1]],
+      'rgba(10, 132, 255, 0.42)',
+      'rgba(56, 189, 248, 0.88)',
+      '#e0f2fe',
+      t,
+      1.05
+    );
+  } else if (sel.kind === 'angle' && pts.length >= 3) {
+    // Draw translucent glowing angle sector wedge at vertex pts[1]
+    const v = pts[1], a = pts[0], b = pts[2];
+    const ang1 = Math.atan2(a.sy - v.sy, a.sx - v.sx);
+    const ang2 = Math.atan2(b.sy - v.sy, b.sx - v.sx);
+    let diff = ang2 - ang1;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    const rad = Math.max(22, Math.min(46, Math.min(Math.hypot(a.sx - v.sx, a.sy - v.sy), Math.hypot(b.sx - v.sx, b.sy - v.sy)) * 0.55));
+    ctx.save();
+    ctx.fillStyle = pal.isLight ? 'rgba(0, 113, 227, 0.24)' : 'rgba(100, 210, 255, 0.28)';
+    ctx.beginPath();
+    ctx.moveTo(v.sx, v.sy);
+    ctx.arc(v.sx, v.sy, rad, ang1, ang1 + diff, diff < 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 3.0;
+    ctx.beginPath();
+    ctx.arc(v.sx, v.sy, rad, ang1, ang1 + diff, diff < 0);
+    ctx.stroke();
+    ctx.restore();
+
+    drawGlowingRibbonPath(
+      [pts[0], pts[1], pts[2]],
+      'rgba(14, 165, 233, 0.42)',
+      'rgba(56, 189, 248, 0.90)',
+      '#ffffff',
+      t,
+      1.0
+    );
+  } else if (sel.kind === 'dihedral' && pts.length >= 4) {
+    // Full 4-atom path in electric amber/gold + central bond extra intense magenta-orange!
+    drawGlowingRibbonPath(
+      [pts[0], pts[1], pts[2], pts[3]],
+      'rgba(255, 159, 10, 0.42)',
+      'rgba(255, 159, 10, 0.92)',
+      '#fff7ed',
+      t,
+      1.0
+    );
+    drawGlowingRibbonPath(
+      [pts[1], pts[2]],
+      'rgba(255, 55, 95, 0.52)',
+      'rgba(255, 55, 95, 0.95)',
+      '#ffffff',
+      t,
+      1.2
+    );
+  } else if (sel.kind === 'improper' && pts.length >= 4) {
+    // Shaded planarity triangle connecting flanking atoms pts[1], pts[2], pts[3] around center pts[0]
+    ctx.save();
+    ctx.fillStyle = 'rgba(191, 90, 242, 0.24)';
+    ctx.strokeStyle = 'rgba(191, 90, 242, 0.92)';
+    ctx.lineWidth = 2.6;
+    ctx.setLineDash([6, 4]);
+    ctx.beginPath();
+    ctx.moveTo(pts[1].sx, pts[1].sy);
+    ctx.lineTo(pts[2].sx, pts[2].sy);
+    ctx.lineTo(pts[3].sx, pts[3].sy);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+    for (let k = 1; k <= 3; k++) {
+      drawGlowingRibbonPath(
+        [pts[0], pts[k]],
+        'rgba(191, 90, 242, 0.36)',
+        'rgba(191, 90, 242, 0.88)',
+        '#f5f3ff',
+        t,
+        0.85
+      );
+    }
+  }
+}
+
+function drawSelectedBondedHighlightOver(proj, mol, sel, t, pal) {
+  const pts = sel.atoms.map((idx) => proj[idx]).filter(Boolean);
+  if (pts.length < 2) return;
+  const pulse = 1 + 0.14 * Math.sin(t * 7);
+  const accent =
+    sel.kind === 'dihedral'
+      ? '#ff9f0a'
+      : sel.kind === 'improper'
+        ? '#bf5af2'
+        : '#0a84ff';
+
+  // Pulsing concentric target rings + crisp index badges (1, 2, 3, 4) on involved atoms
+  pts.forEach((p, idx) => {
+    ctx.save();
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 2.8;
+    ctx.shadowColor = accent;
+    ctx.shadowBlur = 12;
+    ctx.beginPath();
+    ctx.arc(p.sx, p.sy, 19 * pulse, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Outer subtle second pulse ring
+    ctx.globalAlpha = 0.45;
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.arc(p.sx, p.sy, 26 * pulse, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+
+    // Role index badge (1..4) at top-right of atom
+    const bx = p.sx + 15;
+    const by = p.sy - 15;
+    ctx.shadowBlur = 6;
+    ctx.fillStyle = accent;
+    ctx.beginPath();
+    ctx.arc(bx, by, 8.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '800 9.5px "SF Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText(String(idx + 1), bx, by + 3.2);
+    ctx.restore();
+  });
+
+  // Curved torsion rotation arrow around central bond j-k for Dihedrals!
+  if (sel.kind === 'dihedral' && pts.length >= 4) {
+    drawTorsionCurvedArrow(pts[1], pts[2], '#ff375f', '#ff9f0a', t, true);
+  }
+
+  // Prominent floating parameter callout pill at geometric anchor
+  let anchorX = 0, anchorY = 0;
+  if (sel.kind === 'dihedral' && pts.length >= 4) {
+    anchorX = (pts[1].sx + pts[2].sx) * 0.5;
+    anchorY = (pts[1].sy + pts[2].sy) * 0.5 - 32;
+  } else if (sel.kind === 'angle' && pts.length >= 3) {
+    anchorX = pts[1].sx;
+    anchorY = pts[1].sy - 34;
+  } else if (sel.kind === 'bond' && pts.length >= 2) {
+    anchorX = (pts[0].sx + pts[1].sx) * 0.5;
+    anchorY = (pts[0].sy + pts[1].sy) * 0.5 - 28;
+  } else {
+    anchorX = pts[0].sx;
+    anchorY = pts[0].sy - 34;
+  }
+
+  drawCalloutPill(anchorX, anchorY, sel.label, accent, pal);
+}
+
+function drawTorsionCurvedArrow(p1, p2, col1, col2, t, bold = false) {
+  const mx = (p1.sx + p2.sx) * 0.5;
+  const my = (p1.sy + p2.sy) * 0.5;
+  const ang = Math.atan2(p2.sy - p1.sy, p2.sx - p1.sx);
+  const rx = bold ? 11 : 7.5;
+  const ry = bold ? 22 : 15;
+
+  ctx.save();
+  ctx.translate(mx, my);
+  ctx.rotate(ang);
+
+  const grad = ctx.createLinearGradient(0, -ry, 0, ry);
+  grad.addColorStop(0, col1);
+  grad.addColorStop(1, col2);
+  ctx.strokeStyle = grad;
+  ctx.lineWidth = bold ? 3.0 : 2.0;
+  if (bold) {
+    ctx.shadowColor = col1;
+    ctx.shadowBlur = 10;
+  }
+
+  // Draw elliptical curved arc looping around the central bond axis
+  const startA = -Math.PI * 0.72;
+  const endA = Math.PI * 0.72;
+  ctx.beginPath();
+  ctx.ellipse(0, 0, rx, ry, 0, startA, endA);
+  ctx.stroke();
+
+  // Arrowhead at endA
+  const ax = Math.cos(endA) * rx;
+  const ay = Math.sin(endA) * ry;
+  const tx = -Math.sin(endA) * rx;
+  const ty = Math.cos(endA) * ry;
+  const tang = Math.atan2(ty, tx);
+  const hs = bold ? 7.5 : 5.5;
+  ctx.fillStyle = col2;
+  ctx.beginPath();
+  ctx.moveTo(ax, ay);
+  ctx.lineTo(ax - hs * Math.cos(tang - 0.55), ay - hs * Math.sin(tang - 0.55));
+  ctx.lineTo(ax - hs * Math.cos(tang + 0.55), ay - hs * Math.sin(tang + 0.55));
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.restore();
+}
+
+function drawRotatableTorsionsOverlay(proj, res, t, pal, focusSel) {
+  for (const tor of res.rotatable_torsions) {
+    const p1 = proj[tor.atoms[1]];
+    const p2 = proj[tor.atoms[2]];
+    if (!p1 || !p2) continue;
+    const key = `tor:${tor.atoms.join('-')}`;
+    const isFocused = focusSel && focusSel.key === key;
+    if (isFocused) continue; // Already drawn with ultra-vivid highlight!
+
+    const mx = (p1.sx + p2.sx) * 0.5;
+    const my = (p1.sy + p2.sy) * 0.5;
+    const dx = p2.sx - p1.sx;
+    const dy = p2.sy - p1.sy;
+    const len = Math.hypot(dx, dy) || 1;
+    const nx = -dy / len;
+    const ny = dx / len;
+
+    drawTorsionCurvedArrow(
+      p1,
+      p2,
+      pal.isLight ? 'rgba(124, 58, 237, 0.85)' : 'rgba(191, 90, 242, 0.90)',
+      pal.isLight ? 'rgba(0, 113, 227, 0.85)' : 'rgba(100, 210, 255, 0.90)',
+      t,
+      false
+    );
+
+    const lx = mx + nx * 21;
+    const ly = my + ny * 21;
+    const labelText = `${tor.label} ${tor.angle_deg >= 0 ? '+' : ''}${tor.angle_deg.toFixed(0)}°`;
+    const box = drawCalloutPill(lx, ly, labelText, pal.canvasAccentPurple, pal, true);
+    state.torsionHitboxes.push({ tor, x: box.x, y: box.y, w: box.w, h: box.h });
+  }
+}
+
+function drawCalloutPill(x, y, text, accent, pal, compact = false) {
+  ctx.save();
+  ctx.font = compact ? '700 10px "SF Mono", monospace' : '700 12px "SF Mono", monospace';
+  const tw = ctx.measureText(text).width + (compact ? 14 : 20);
+  const th = compact ? 19 : 24;
+  const rx = x - tw / 2;
+  const ry = y - th / 2;
+
+  ctx.shadowColor = compact ? pal.tagShadow : accent;
+  ctx.shadowBlur = compact ? 8 : 16;
+  ctx.fillStyle = compact
+    ? pal.isLight
+      ? 'rgba(255, 255, 255, 0.92)'
+      : 'rgba(18, 22, 34, 0.88)'
+    : accent;
+  roundRect(ctx, rx, ry, tw, th, th / 2);
+  ctx.fill();
+  ctx.shadowBlur = 0;
+
+  ctx.strokeStyle = compact ? accent : 'rgba(255, 255, 255, 0.65)';
+  ctx.lineWidth = compact ? 1.2 : 1.5;
+  ctx.stroke();
+
+  ctx.fillStyle = compact ? pal.tagText : '#ffffff';
+  ctx.textAlign = 'center';
+  ctx.fillText(text, x, y + (compact ? 3.4 : 4.2));
+  ctx.restore();
+  return { x: rx, y: ry, w: tw, h: th };
+}
+
+function drawAtoms2DSkeletal(proj, mol, stage, prog, pal, focusAtomSet = null) {
   for (const p of proj) {
     const a = p.atom;
     if (a.is_lone_pair && stage < 4) continue;
-    if (a.element === 'H' && !state.showLabels && a.index !== state.hoveredAtomIdx) continue;
+    const inFocus = focusAtomSet ? focusAtomSet.has(a.index) : true;
+    if (a.element === 'H' && !state.showLabels && a.index !== state.hoveredAtomIdx && !inFocus) continue;
 
     let pop = 1;
     if (stage === 1) {
@@ -1100,12 +1723,15 @@ function drawAtoms2DSkeletal(proj, mol, stage, prog, pal) {
     }
     if (pop <= 0.02) continue;
 
+    ctx.save();
+    if (focusAtomSet && !inFocus) ctx.globalAlpha = 0.28;
+
     const isHovered = a.index === state.hoveredAtomIdx;
     const isCarbon = a.element === 'C';
     const isH = a.element === 'H';
     const baseCol = pal.elemColors[a.element] || '#64748b';
 
-    if (isCarbon && !isHovered) {
+    if (isCarbon && !isHovered && !(focusAtomSet && inFocus)) {
       // Clean skeletal vertex dot (subtle, ACS-inspired)
       const vr = stage >= 5 ? 4.4 : 3.4;
       const fill = stage >= 5 ? mixChargeColor(baseCol, a.partial_charge, 0.72) : baseCol;
@@ -1130,17 +1756,18 @@ function drawAtoms2DSkeletal(proj, mol, stage, prog, pal) {
           drawMicroTag(p.sx, p.sy + 15, a.cgenff_type, pal.canvasAccentBlue, pal);
         }
       }
+      ctx.restore();
       continue;
     }
 
-    // Heteroatoms, LPH, hovered carbons, or shown Hydrogens: crisp knockout halo + bold element symbol
+    // Heteroatoms, LPH, hovered/focused carbons, or shown Hydrogens: crisp knockout halo + bold element symbol
     const clearR = isH ? 8.5 : a.is_lone_pair ? 11.5 : 12.5;
     ctx.fillStyle = pal.haloClear;
     ctx.beginPath();
     ctx.arc(p.sx, p.sy, clearR * pop, 0, Math.PI * 2);
     ctx.fill();
 
-    if (isHovered || a.is_lone_pair) {
+    if (isHovered || a.is_lone_pair || (focusAtomSet && inFocus)) {
       ctx.strokeStyle = a.is_lone_pair ? pal.canvasAccentPurple : pal.canvasAccentBlue;
       ctx.lineWidth = 1.8;
       ctx.stroke();
@@ -1151,10 +1778,10 @@ function drawAtoms2DSkeletal(proj, mol, stage, prog, pal) {
       ? '600 10.5px system-ui, sans-serif'
       : '700 13.5px system-ui, sans-serif';
     ctx.fillStyle = a.is_lone_pair ? pal.canvasAccentPurple : baseCol;
-    const sym = a.is_lone_pair ? a.name : isHovered ? a.name : a.element;
+    const sym = a.is_lone_pair ? a.name : isHovered || (focusAtomSet && inFocus) ? a.name : a.element;
     ctx.fillText(sym, p.sx, p.sy + (isH ? 3.5 : 4.8));
 
-    if (state.showLabels && (!isH || isHovered)) {
+    if (state.showLabels && (!isH || isHovered || (focusAtomSet && inFocus))) {
       if (stage === 4) {
         drawMicroTag(
           p.sx,
@@ -1163,7 +1790,7 @@ function drawAtoms2DSkeletal(proj, mol, stage, prog, pal) {
           a.is_lone_pair ? pal.canvasAccentPurple : pal.canvasAccentBlue,
           pal
         );
-      } else if (stage >= 5 && (Math.abs(a.partial_charge) > 0.04 || a.is_lone_pair)) {
+      } else if (stage >= 5 && (Math.abs(a.partial_charge) > 0.04 || a.is_lone_pair || (focusAtomSet && inFocus))) {
         const qStr = `${a.partial_charge >= 0 ? '+' : ''}${a.partial_charge.toFixed(2)}`;
         drawMicroTag(
           p.sx,
@@ -1174,16 +1801,18 @@ function drawAtoms2DSkeletal(proj, mol, stage, prog, pal) {
         );
       }
     }
+    ctx.restore();
   }
 }
 
-function drawAtoms3DSpheres(proj, mol, stage, prog, pal) {
+function drawAtoms3DSpheres(proj, mol, stage, prog, pal, focusAtomSet = null) {
   const atomsSorted = [...proj].sort((a, b) => a.depth - b.depth);
   for (let i = 0; i < atomsSorted.length; i++) {
     const p = atomsSorted[i];
     const a = p.atom;
 
     if (a.is_lone_pair && stage < 4) continue;
+    const inFocus = focusAtomSet ? focusAtomSet.has(a.index) : true;
 
     let pop = 1;
     if (stage === 1) {
@@ -1194,6 +1823,9 @@ function drawAtoms3DSpheres(proj, mol, stage, prog, pal) {
     }
     if (pop <= 0.02) continue;
 
+    ctx.save();
+    if (focusAtomSet && !inFocus) ctx.globalAlpha = 0.28;
+
     const baseR = a.is_lone_pair
       ? 7.8
       : a.element === 'H'
@@ -1201,7 +1833,8 @@ function drawAtoms3DSpheres(proj, mol, stage, prog, pal) {
         : a.element === 'Cl' || a.element === 'Br'
           ? 14.5
           : 12.2;
-    const radius = baseR * p.persp * pop * (a.index === state.hoveredAtomIdx ? 1.28 : 1.0);
+    const focusBoost = focusAtomSet && inFocus ? 1.18 : 1.0;
+    const radius = baseR * p.persp * pop * (a.index === state.hoveredAtomIdx ? 1.28 : focusBoost);
 
     let fillColor = pal.elemColors[a.element] || '#94a3b8';
     if (stage >= 5 && !a.is_lone_pair) {
@@ -1272,7 +1905,7 @@ function drawAtoms3DSpheres(proj, mol, stage, prog, pal) {
           a.is_lone_pair ? pal.canvasAccentPurple : pal.canvasAccentBlue,
           pal
         );
-      } else if (stage >= 5 && (Math.abs(a.partial_charge) > 0.04 || a.is_lone_pair)) {
+      } else if (stage >= 5 && (Math.abs(a.partial_charge) > 0.04 || a.is_lone_pair || (focusAtomSet && inFocus))) {
         const qStr = `${a.partial_charge >= 0 ? '+' : ''}${a.partial_charge.toFixed(2)}`;
         drawMicroTag(
           p.sx,
@@ -1283,6 +1916,7 @@ function drawAtoms3DSpheres(proj, mol, stage, prog, pal) {
         );
       }
     }
+    ctx.restore();
   }
 }
 
@@ -1476,6 +2110,18 @@ function bindUI() {
     state.showLabels = !state.showLabels;
     e.currentTarget.classList.toggle('active', state.showLabels);
   });
+  document.getElementById('btn-torsions')?.addEventListener('click', (e) => {
+    state.showTorsions = !state.showTorsions;
+    e.currentTarget.classList.toggle('active', state.showTorsions);
+  });
+  document.getElementById('btn-clear-focus')?.addEventListener('click', () => {
+    setSelectedBonded(null);
+  });
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && state.selectedBonded) {
+      setSelectedBonded(null);
+    }
+  });
   document.getElementById('btn-reset-cam').addEventListener('click', () => {
     state.rotX = 0.18;
     state.rotY = 0.25;
@@ -1484,9 +2130,10 @@ function bindUI() {
     state.zoom = 1.0;
   });
 
-  // Canvas pointer orbit (3D) / pan (2D) & atom hover tooltip
+  // Canvas pointer orbit (3D) / pan (2D), clickable φ/ψ torsion pills & atom hover tooltip
   canvas.addEventListener('pointerdown', (e) => {
     state.dragging = true;
+    state.dragMoved = false;
     state.dragLast = { x: e.clientX, y: e.clientY };
     canvas.setPointerCapture(e.pointerId);
   });
@@ -1498,6 +2145,7 @@ function bindUI() {
     if (state.dragging) {
       const dx = e.clientX - state.dragLast.x;
       const dy = e.clientY - state.dragLast.y;
+      if (Math.hypot(dx, dy) > 2) state.dragMoved = true;
       if (state.viewMode === '2d') {
         state.panX += dx;
         state.panY += dy;
@@ -1509,6 +2157,12 @@ function bindUI() {
       tooltipEl.classList.add('hidden');
       return;
     }
+
+    // Show pointer cursor over clickable φ/ψ torsion pills
+    const overTor = state.torsionHitboxes.some(
+      (hb) => mx >= hb.x && mx <= hb.x + hb.w && my >= hb.y && my <= hb.y + hb.h
+    );
+    canvas.style.cursor = overTor ? 'pointer' : 'grab';
 
     let hit = null;
     let bestD = 20;
@@ -1540,7 +2194,31 @@ function bindUI() {
       tooltipEl.classList.add('hidden');
     }
   });
-  canvas.addEventListener('pointerup', () => { state.dragging = false; });
+  canvas.addEventListener('pointerup', (e) => {
+    const wasClick = !state.dragMoved;
+    state.dragging = false;
+    if (wasClick && state.result) {
+      const rect = canvas.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      const hitTor = state.torsionHitboxes.find(
+        (hb) => mx >= hb.x && mx <= hb.x + hb.w && my >= hb.y && my <= hb.y + hb.h
+      );
+      if (hitTor) {
+        const tor = hitTor.tor;
+        const dihObj = findDihedralForAtoms(state.result, tor.atoms);
+        setSelectedBonded({
+          kind: 'dihedral',
+          key: `tor:${tor.atoms.join('-')}`,
+          atoms: tor.atoms,
+          label: `${tor.label} = ${tor.angle_deg >= 0 ? '+' : ''}${tor.angle_deg.toFixed(1)}°`,
+          detail: `${tor.role} · ΔE ${tor.barrier_kcal.toFixed(1)} kcal/mol`,
+          penalty: tor.penalty,
+          dihedralObj: dihObj,
+        });
+      }
+    }
+  });
   canvas.addEventListener('wheel', (e) => {
     e.preventDefault();
     state.zoom = Math.max(0.55, Math.min(2.6, state.zoom * (e.deltaY > 0 ? 0.93 : 1.07)));
@@ -1590,13 +2268,100 @@ function bindUI() {
   document.getElementById('btn-dl-out').addEventListener('click', () => {
     if (!state.result) return;
     const text = state.result.outputs[state.activeExportFmt] || '';
-    const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${state.result.molecule.name}.${state.activeExportExt}`;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadTextFile(`${state.result.molecule.name}.${state.activeExportExt}`, text);
+  });
+
+  document.getElementById('btn-dl-zip')?.addEventListener('click', () => {
+    if (!state.result) return;
+    const n = state.result.molecule.name;
+    const o = state.result.outputs;
+    const blob = buildZipBlob([
+      { name: `${n}.str`, content: o.charmm_str },
+      { name: `${n}.kekule.mol2`, content: o.cgenff_mol2 },
+      { name: `${n}.itp`, content: o.gromacs_itp },
+      { name: `${n}.prm`, content: o.gromacs_prm },
+      { name: `${n}.gro`, content: o.gromacs_gro },
+      { name: `${n}_topol.top`, content: o.gromacs_top_snippet },
+      { name: `${n}.xml`, content: o.openmm_xml },
+    ]);
+    downloadBlob(`${n}_kekule_ff.zip`, blob);
+  });
+
+  // Copy generated SMILES
+  document.getElementById('btn-copy-smiles')?.addEventListener('click', async (e) => {
+    if (!state.result || !state.result.smiles) return;
+    await navigator.clipboard.writeText(state.result.smiles);
+    const btn = e.currentTarget;
+    btn.textContent = 'Copied!';
+    setTimeout(() => { btn.textContent = 'Copy'; }, 1200);
+  });
+
+  // Pure-Rust SMILES input bar
+  const runSmilesInput = () => {
+    const inp = document.getElementById('smiles-input');
+    const val = (inp?.value || '').trim();
+    if (!val) return;
+    handleUploadedStructure(val, 'smiles.smi');
+    inp.value = '';
+  };
+  document.getElementById('btn-run-smiles')?.addEventListener('click', runSmilesInput);
+  document.getElementById('smiles-input')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      runSmilesInput();
+    }
+  });
+
+  // Batch parameterize & ZIP export all uploaded ligands (with summary.csv & per-ligand penalty badges)
+  document.getElementById('btn-batch-zip')?.addEventListener('click', async (e) => {
+    if (state.uploaded.length === 0) return;
+    const btn = e.currentTarget;
+    const orig = btn.textContent;
+    btn.textContent = 'Exporting…';
+    btn.disabled = true;
+    try {
+      const files = [];
+      const csvRows = ['name,smiles,atoms,bonds,lph_sites,total_charge,max_param_penalty,max_charge_penalty,exact_match_pct'];
+      for (let i = 0; i < state.uploaded.length; i++) {
+        const item = state.uploaded[i];
+        let res;
+        if (state.runtimeMode === 'wasm' && state.wasmEngine) {
+          res = JSON.parse(state.wasmEngine.parameterize(item.content, item.filename));
+        } else {
+          const r = await fetch('./api/parameterize', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ content: item.content, filename: item.filename }),
+          });
+          if (!r.ok) continue;
+          res = await r.json();
+        }
+        const maxPen = Math.max(res.charges.max_charge_penalty, res.bonded.max_param_penalty);
+        item.maxPenalty = maxPen;
+        const folder = `${String(i + 1).padStart(3, '0')}_${res.molecule.name}`;
+        const o = res.outputs;
+        files.push(
+          { name: `${folder}/${res.molecule.name}.str`, content: o.charmm_str },
+          { name: `${folder}/${res.molecule.name}.itp`, content: o.gromacs_itp },
+          { name: `${folder}/${res.molecule.name}.prm`, content: o.gromacs_prm },
+          { name: `${folder}/${res.molecule.name}.gro`, content: o.gromacs_gro },
+          { name: `${folder}/${res.molecule.name}_topol.top`, content: o.gromacs_top_snippet },
+          { name: `${folder}/${res.molecule.name}.xml`, content: o.openmm_xml }
+        );
+        csvRows.push(
+          `"${item.name.replace(/"/g, '""')}","${(res.smiles || '').replace(/"/g, '""')}",${res.molecule.atoms.length},${res.molecule.bonds.length},${res.atom_typing.lone_pairs.length},${res.charges.total_charge.toFixed(3)},${res.bonded.max_param_penalty.toFixed(2)},${res.charges.max_charge_penalty.toFixed(2)},${(res.bonded.exact_match_ratio * 100).toFixed(1)}`
+        );
+      }
+      renderUploadedList();
+      files.unshift({ name: 'summary.csv', content: csvRows.join('\n') + '\n' });
+      const blob = buildZipBlob(files);
+      downloadBlob(`kekule_batch_${state.uploaded.length}_ligands.zip`, blob);
+    } catch (err) {
+      alert(`Batch ZIP export failed: ${err}`);
+    } finally {
+      btn.textContent = orig;
+      btn.disabled = false;
+    }
   });
 
   // Drag & Drop Ligand Upload
@@ -1702,5 +2467,107 @@ function bindUI() {
         runParameterization(state.lastInput.content, state.lastInput.filename);
       }
     }
+  });
+}
+
+// =========================================================================
+// ZERO-DEPENDENCY PURE-JS ZIP ARCHIVE BUILDER (PKZIP STORE + IEEE CRC-32)
+// =========================================================================
+function downloadTextFile(filename, text) {
+  downloadBlob(filename, new Blob([text], { type: 'text/plain;charset=utf-8' }));
+}
+
+function downloadBlob(filename, blob) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+const CRC32_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    t[i] = c >>> 0;
+  }
+  return t;
+})();
+
+function crc32(bytes) {
+  let c = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) c = CRC32_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function buildZipBlob(entries) {
+  const enc = new TextEncoder();
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+
+  for (const entry of entries) {
+    const nameBytes = enc.encode(entry.name);
+    const dataBytes = enc.encode(entry.content || '');
+    const crc = crc32(dataBytes);
+    const size = dataBytes.length;
+
+    const lfh = new ArrayBuffer(30 + nameBytes.length);
+    const lv = new DataView(lfh);
+    lv.setUint32(0, 0x04034b50, true);
+    lv.setUint16(4, 20, true);
+    lv.setUint16(6, 0, true);
+    lv.setUint16(8, 0, true);
+    lv.setUint16(10, 0, true);
+    lv.setUint16(12, 0, true);
+    lv.setUint32(14, crc, true);
+    lv.setUint32(18, size, true);
+    lv.setUint32(22, size, true);
+    lv.setUint16(26, nameBytes.length, true);
+    lv.setUint16(28, 0, true);
+    new Uint8Array(lfh, 30).set(nameBytes);
+    localParts.push(new Uint8Array(lfh), dataBytes);
+
+    const cdh = new ArrayBuffer(46 + nameBytes.length);
+    const cv = new DataView(cdh);
+    cv.setUint32(0, 0x02014b50, true);
+    cv.setUint16(4, 20, true);
+    cv.setUint16(6, 20, true);
+    cv.setUint16(8, 0, true);
+    cv.setUint16(10, 0, true);
+    cv.setUint16(12, 0, true);
+    cv.setUint16(14, 0, true);
+    cv.setUint32(16, crc, true);
+    cv.setUint32(20, size, true);
+    cv.setUint32(24, size, true);
+    cv.setUint16(28, nameBytes.length, true);
+    cv.setUint16(30, 0, true);
+    cv.setUint16(32, 0, true);
+    cv.setUint16(34, 0, true);
+    cv.setUint16(36, 0, true);
+    cv.setUint32(38, 0, true);
+    cv.setUint32(42, offset, true);
+    new Uint8Array(cdh, 46).set(nameBytes);
+    centralParts.push(new Uint8Array(cdh));
+
+    offset += 30 + nameBytes.length + size;
+  }
+
+  const cdSize = centralParts.reduce((acc, p) => acc + p.length, 0);
+  const eocd = new ArrayBuffer(22);
+  const ev = new DataView(eocd);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(4, 0, true);
+  ev.setUint16(6, 0, true);
+  ev.setUint16(8, entries.length, true);
+  ev.setUint16(10, entries.length, true);
+  ev.setUint32(12, cdSize, true);
+  ev.setUint32(16, offset, true);
+  ev.setUint16(20, 0, true);
+
+  return new Blob([...localParts, ...centralParts, new Uint8Array(eocd)], {
+    type: 'application/zip',
   });
 }

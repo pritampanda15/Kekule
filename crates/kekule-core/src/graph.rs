@@ -12,6 +12,8 @@ pub enum ParseError {
     InvalidSdf(String),
     #[error("malformed PDB file: {0}")]
     InvalidPdb(String),
+    #[error("malformed SMILES string: {0}")]
+    InvalidSmiles(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -19,6 +21,7 @@ pub enum InputFormat {
     Mol2,
     Sdf,
     Pdb,
+    Smiles,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -277,11 +280,16 @@ pub fn detect_format(content: &str, filename: Option<&str>) -> InputFormat {
         if lower.ends_with(".pdb") {
             return InputFormat::Pdb;
         }
+        if lower.ends_with(".smi") || lower.ends_with(".smiles") {
+            return InputFormat::Smiles;
+        }
     }
     if content.contains("@<TRIPOS>MOLECULE") || content.contains("@<TRIPOS>ATOM") {
         InputFormat::Mol2
     } else if content.contains("M  END") || content.contains("V2000") {
         InputFormat::Sdf
+    } else if crate::smiles::looks_like_smiles(content.trim()) {
+        InputFormat::Smiles
     } else {
         InputFormat::Pdb
     }
@@ -297,6 +305,7 @@ pub fn parse_molecule(content: &str, filename: Option<&str>) -> Result<Molecule,
         InputFormat::Mol2 => parse_mol2(trimmed)?,
         InputFormat::Sdf => parse_sdf(trimmed)?,
         InputFormat::Pdb => parse_pdb(trimmed)?,
+        InputFormat::Smiles => crate::smiles::parse_smiles(trimmed)?,
     };
     sanitize_molecule(&mut mol);
     Ok(mol)

@@ -1,5 +1,7 @@
 # Rust build artifacts
 /target/
+crates/kekule-py/target/
+crates/kekule-py/Cargo.lock
 **/*.rs.bk
 
 # OS & editor junk

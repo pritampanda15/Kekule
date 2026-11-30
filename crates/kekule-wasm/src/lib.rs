@@ -46,4 +46,23 @@ impl KekuleWasm {
             .map_err(|e| JsValue::from_str(&e.to_string()))?;
         serde_json::to_string(&res).map_err(|e| JsValue::from_str(&e.to_string()))
     }
+
+    #[wasm_bindgen]
+    pub fn generate_qm_scan(
+        &self,
+        molecule_json: &str,
+        a: usize,
+        b: usize,
+        c: usize,
+        d: usize,
+        types_json: &str,
+        steps: usize,
+    ) -> Result<String, JsValue> {
+        let mol: kekule_core::graph::Molecule = serde_json::from_str(molecule_json)
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let types: [String; 4] = serde_json::from_str(types_json)
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let bundle = kekule_core::qm::generate_qm_torsion_scan(&mol, [a, b, c, d], types, steps);
+        serde_json::to_string(&bundle).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
 }

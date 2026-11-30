@@ -58,6 +58,14 @@ struct LoadForceFieldRequest {
     prm: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct QmScanRequest {
+    molecule: kekule_core::graph::Molecule,
+    atoms: [usize; 4],
+    types: [String; 4],
+    steps: Option<usize>,
+}
+
 #[derive(Serialize)]
 struct ErrorBody {
     error: String,
@@ -96,6 +104,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/forcefield/fetch-official", post(fetch_official_handler))
         .route("/api/benchmark", get(run_benchmark_handler))
         .route("/api/parameterize", post(parameterize_handler))
+        .route("/api/qm-scan", post(qm_scan_handler))
         .with_state(state);
 
     let addr = SocketAddr::from(([127, 0, 0, 1], cli.port));
@@ -227,4 +236,14 @@ async fn parameterize_handler(
         )
             .into_response(),
     }
+}
+
+async fn qm_scan_handler(Json(req): Json<QmScanRequest>) -> impl IntoResponse {
+    let bundle = kekule_core::qm::generate_qm_torsion_scan(
+        &req.molecule,
+        req.atoms,
+        req.types,
+        req.steps.unwrap_or(24),
+    );
+    Json(bundle)
 }
