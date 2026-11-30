@@ -977,6 +977,8 @@ html[data-theme="light"] .glass-inner {
   font-weight: 600;
   padding: 2px 7px;
   border-radius: 999px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .pen-low { background: rgba(48, 209, 88, 0.18); color: var(--green); }

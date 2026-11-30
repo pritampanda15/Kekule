@@ -787,10 +787,8 @@ fn layout_heavy_atom_coords(mol: &mut Molecule) -> Vec<(f64, f64)> {
         let center_has_triple = nbrs
             .iter()
             .any(|&(_, bi)| mol.bonds[bi].input_order == BondOrder::Triple);
-        for i in 0..nbrs.len() {
-            for j in (i + 1)..nbrs.len() {
-                let (a, ba) = nbrs[i];
-                let (c, bc) = nbrs[j];
+        for (i, &(a, ba)) in nbrs.iter().enumerate() {
+            for &(c, bc) in &nbrs[(i + 1)..] {
                 adj_12_13.insert((a.min(c), a.max(c)));
                 let la = ideal_bond_len(mol.bonds[ba].input_order);
                 let lc = ideal_bond_len(mol.bonds[bc].input_order);
@@ -920,11 +918,8 @@ fn segments_intersect(p1: (f64, f64), p2: (f64, f64), p3: (f64, f64), p4: (f64, 
 
 fn count_2d_crossings(mol: &Molecule, pos: &[(f64, f64)]) -> usize {
     let mut c = 0usize;
-    let m = mol.bonds.len();
-    for i in 0..m {
-        let bi = &mol.bonds[i];
-        for j in (i + 1)..m {
-            let bj = &mol.bonds[j];
+    for (i, bi) in mol.bonds.iter().enumerate() {
+        for bj in &mol.bonds[(i + 1)..] {
             if bi.a == bj.a || bi.a == bj.b || bi.b == bj.a || bi.b == bj.b {
                 continue;
             }
@@ -1265,10 +1260,8 @@ fn relax_3d_coordinates(mol: &mut Molecule) {
         } else {
             120.0f64.to_radians()
         };
-        for i in 0..deg {
-            for j in (i + 1)..deg {
-                let (a, ba) = nbrs[i];
-                let (c, bc) = nbrs[j];
+        for (i, &(a, ba)) in nbrs.iter().enumerate() {
+            for &(c, bc) in &nbrs[(i + 1)..] {
                 adj_12_13.insert((a.min(c), a.max(c)));
                 let la = ideal_3d_bond_len(mol, ba);
                 let lc = ideal_3d_bond_len(mol, bc);
