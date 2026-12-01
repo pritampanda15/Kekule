@@ -420,6 +420,11 @@ fn save_refined_bundle_to_disk(
     }
 
     let _ = fs::write(out_dir.join(format!("{}.str", stem)), &res.outputs.charmm_str);
+    let _ = fs::write(out_dir.join(format!("{}.rtf", stem)), &res.outputs.charmm_rtf);
+    let _ = fs::write(
+        out_dir.join(format!("{}_charmm.prm", stem)),
+        &res.outputs.charmm_prm,
+    );
     let _ = fs::write(
         out_dir.join(format!("{}.kekule.mol2", stem)),
         &res.outputs.cgenff_mol2,

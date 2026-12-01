@@ -171,6 +171,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let stem = res.molecule.name.clone();
     fs::write(cli.out_dir.join(format!("{}.str", stem)), &res.outputs.charmm_str)?;
+    fs::write(cli.out_dir.join(format!("{}.rtf", stem)), &res.outputs.charmm_rtf)?;
+    fs::write(
+        cli.out_dir.join(format!("{}_charmm.prm", stem)),
+        &res.outputs.charmm_prm,
+    )?;
     fs::write(
         cli.out_dir.join(format!("{}.kekule.mol2", stem)),
         &res.outputs.cgenff_mol2,
@@ -270,7 +275,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     println!(
-        "Wrote {}.{{str,kekule.mol2,itp,prm,gro,xml}} + {}_topol.top -> {}",
+        "Wrote {}.{{str,rtf,kekule.mol2,itp,prm,gro,xml}} + {}_charmm.prm + {}_topol.top -> {}",
+        stem,
         stem,
         stem,
         cli.out_dir.display()
@@ -398,6 +404,11 @@ fn run_refine_command(
     fs::create_dir_all(&cli.out_dir)?;
     let stem = res.molecule.name.clone();
     fs::write(cli.out_dir.join(format!("{}.str", stem)), &res.outputs.charmm_str)?;
+    fs::write(cli.out_dir.join(format!("{}.rtf", stem)), &res.outputs.charmm_rtf)?;
+    fs::write(
+        cli.out_dir.join(format!("{}_charmm.prm", stem)),
+        &res.outputs.charmm_prm,
+    )?;
     fs::write(cli.out_dir.join(format!("{}.kekule.mol2", stem)), &res.outputs.cgenff_mol2)?;
     fs::write(cli.out_dir.join(format!("{}.itp", stem)), &res.outputs.gromacs_itp)?;
     fs::write(cli.out_dir.join(format!("{}.prm", stem)), &res.outputs.gromacs_prm)?;

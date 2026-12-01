@@ -78,6 +78,16 @@ impl PyParamOutput {
     }
 
     #[getter]
+    fn charmm_rtf(&self) -> &str {
+        &self.inner.outputs.charmm_rtf
+    }
+
+    #[getter]
+    fn charmm_prm(&self) -> &str {
+        &self.inner.outputs.charmm_prm
+    }
+
+    #[getter]
     fn gromacs_itp(&self) -> &str {
         &self.inner.outputs.gromacs_itp
     }

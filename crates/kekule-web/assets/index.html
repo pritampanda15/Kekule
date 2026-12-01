@@ -226,6 +226,8 @@
         <div class="tab-panel" id="tab-outputs">
           <div class="export-formats" id="export-formats">
             <button class="fmt-chip active" data-fmt="charmm_str" data-ext="str">CHARMM .str</button>
+            <button class="fmt-chip" data-fmt="charmm_rtf" data-ext="rtf" title="Standalone CHARMM36 RTF for CHARMM-GUI.org & NAMD psfgen">CHARMM .rtf</button>
+            <button class="fmt-chip" data-fmt="charmm_prm" data-ext="charmm.prm" title="Companion CHARMM36 flexible PRM for CHARMM-GUI.org">CHARMM .prm</button>
             <button class="fmt-chip" data-fmt="gromacs_itp" data-ext="itp">GROMACS .itp</button>
             <button class="fmt-chip" data-fmt="gromacs_prm" data-ext="prm">GROMACS .prm</button>
             <button class="fmt-chip" data-fmt="gromacs_gro" data-ext="gro">GROMACS .gro</button>
@@ -239,7 +241,7 @@
               <button class="ui-btn subtle sm" id="btn-copy-cli" title="Copy reproducible CLI command">CLI</button>
               <button class="ui-btn subtle sm" id="btn-copy-out">Copy</button>
               <button class="ui-btn subtle sm" id="btn-dl-out">File</button>
-              <button class="ui-btn primary sm" id="btn-dl-zip" title="Download all 7 forcefield files in one .zip archive">ZIP All</button>
+              <button class="ui-btn primary sm" id="btn-dl-zip" title="Download all 9 forcefield files in one .zip archive">ZIP All</button>
             </div>
           </div>
           <div class="export-refined-banner hidden" id="export-refined-banner"></div>
@@ -351,6 +353,8 @@
           <div class="refine-dl-row">
             <button class="ui-btn primary sm" id="btn-refine-dl-zip">Download Refined ZIP</button>
             <button class="ui-btn subtle sm" data-refine-fmt="charmm_str" data-refine-ext="str">.str</button>
+            <button class="ui-btn subtle sm" data-refine-fmt="charmm_rtf" data-refine-ext="rtf">.rtf</button>
+            <button class="ui-btn subtle sm" data-refine-fmt="charmm_prm" data-refine-ext="charmm.prm">CHARMM .prm</button>
             <button class="ui-btn subtle sm" data-refine-fmt="gromacs_itp" data-refine-ext="itp">.itp</button>
             <button class="ui-btn subtle sm" data-refine-fmt="gromacs_prm" data-refine-ext="prm">.prm</button>
             <button class="ui-btn subtle sm" data-refine-fmt="openmm_xml" data-refine-ext="xml">.xml</button>

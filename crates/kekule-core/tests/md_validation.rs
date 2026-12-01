@@ -49,11 +49,28 @@ fn test_gromacs_and_openmm_topology_invariants() {
         }
         if expected_lph > 0 {
             assert!(res.outputs.charmm_str.contains("LONEPAIR COLI"));
+            assert!(res.outputs.charmm_rtf.contains("LONEPAIR COLI"));
             assert!(res.outputs.gromacs_itp.contains("[ virtual_sites2 ]"));
             assert!(res.outputs.openmm_xml.contains("type=\"average2\""));
             assert!(res.outputs.openmm_xml.contains("weight1="));
             assert!(res.outputs.openmm_xml.contains("weight2="));
         }
+
+        // 2a. Verify standalone CHARMM-GUI .rtf and _charmm.prm outputs
+        assert!(res.outputs.charmm_rtf.starts_with('*'));
+        assert!(res.outputs.charmm_rtf.contains("36 1"));
+        assert!(res.outputs.charmm_rtf.contains("AUTO ANGLES DIHE"));
+        assert!(res.outputs.charmm_rtf.contains(&format!("RESI {}", res.molecule.name)));
+        assert!(res.outputs.charmm_rtf.contains("PATCHING FIRS NONE LAST NONE"));
+        assert!(res.outputs.charmm_rtf.trim_end().ends_with("END"));
+        assert!(!res.outputs.charmm_rtf.contains("read rtf card append"));
+        assert!(!res.outputs.charmm_rtf.contains("RETURN"));
+        assert!(res.outputs.charmm_prm.contains("BONDS"));
+        assert!(res.outputs.charmm_prm.contains("ANGLES"));
+        assert!(res.outputs.charmm_prm.contains("DIHEDRALS"));
+        assert!(res.outputs.charmm_prm.contains("IMPROPERS"));
+        assert!(res.outputs.charmm_prm.trim_end().ends_with("END"));
+        assert!(!res.outputs.charmm_prm.contains("read param card"));
 
         // 2b. Verify .gro coordinates are strictly centered inside the positive cubic box
         for line in res

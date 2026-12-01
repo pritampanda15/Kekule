@@ -35,7 +35,7 @@ No installation, no sign-up, and your molecules never leave your machine:
   - Hover across the **Fourier Torsion Oscilloscope** to scrub $\varphi \in [-180^\circ, +180^\circ]$ and read live $V(\varphi)$ in kcal/mol.
   - Copy the generated **SMILES**, inspect **Hill formula, MW, HBD/HBA, rotatable bonds, and structure health warnings**, and switch between uploaded multi-SDF / multi-SMI ligands with per-ligand **Max Penalty** badges.
 - **Export everything in one click**:
-  - Single-ligand **`ZIP All`** or multi-ligand **`Batch ZIP`** (with per-ligand folders + `summary.csv`) containing **CHARMM `.str`**, **`.kekule.mol2`**, **GROMACS `.itp` / `.prm` / `.gro` / `topol.top`**, and **OpenMM `.xml`**.
+  - Single-ligand **`ZIP All`** or multi-ligand **`Batch ZIP`** (with per-ligand folders + `summary.csv`) containing **CHARMM `.str` / `.rtf` / `_charmm.prm` (CHARMM-GUI.org ready)**, **`.kekule.mol2`**, **GROMACS `.itp` / `.prm` / `.gro` / `topol.top`**, and **OpenMM `.xml`**.
   - One-click **`ORCA Scan`**, **`xTB Scan`**, and **`Refine QM`** directly on every dihedral card.
 
 ---
@@ -74,11 +74,13 @@ cargo run --release --bin kekule -- benchmark
 ```
 
 #### Generated Outputs (Zero Conversion Scripts Required)
-Every run produces 7 simulation-ready files in `--out-dir`:
+Every run produces 9 simulation-ready files in `--out-dir`:
 
 | File | Target Engine | Highlights |
 | :--- | :--- | :--- |
-| `<LIG>.str` | CHARMM / NAMD | Complete `RESI` topology, BCI charges & penalties, `LONEPAIR COLI` halogen $\sigma$-holes, analogy `BONDS/ANGLES/DIHEDRALS/IMPROPER` block |
+| `<LIG>.str` | CHARMM / CHARMM-GUI / NAMD | Unified toppar stream (`read rtf` + `read param flex`) with `RESI` topology, BCI charges & penalties, `LONEPAIR COLI` halogen $\sigma$-holes, and analogy/QM-fitted `BONDS/ANGLES/DIHEDRALS/IMPROPERS` |
+| `<LIG>.rtf` | **CHARMM-GUI.org** / CHARMM / NAMD `psfgen` | Standalone CHARMM36 Residue Topology File (`36 1`, `AUTO ANGLES DIHE`, `RESI`, `ATOM`, `BOND`/`DOUBLE`/`TRIPLE`, `IMPR`, `LONEPAIR COLI`, `PATCHING FIRS NONE LAST NONE`, `END`) for direct ligand upload into CHARMM-GUI PDB Reader / Solution Builder |
+| `<LIG>_charmm.prm` | **CHARMM-GUI.org** / CHARMM / NAMD | Standalone CHARMM36 flexible parameter companion (`BONDS/ANGLES/DIHEDRALS/IMPROPERS/END`) for `<LIG>.rtf` (includes analogy & QM-refined Fourier terms) |
 | `<LIG>.kekule.mol2` | Visualizers / Docking | Sanitized TRIPOS MOL2 with deduplicated atom names, CGenFF types, and exact conserved BCI charges |
 | `<LIG>.itp` | **GROMACS** | Native `[ atoms ]`, `[ bonds ]`, topological 1–4 `[ pairs ]`, `funct 5` Urey–Bradley `[ angles ]`, `funct 9` multi-term `[ dihedrals ]`, `funct 2` impropers, `[ virtual_sites2 ]` (`fd2` halogen `LPH`) & `nrexcl=3` `[ exclusions ]` |
 | `<LIG>.prm` | **GROMACS** | Standalone `[ atomtypes ]`, CHARMM 1–4 `[ pairtypes ]`, and analogy `[ bondtypes / angletypes / dihedraltypes ]` |

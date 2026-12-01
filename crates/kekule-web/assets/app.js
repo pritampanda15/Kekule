@@ -978,14 +978,21 @@ function computeDihedralAngleDeg(mol, atoms4) {
   return (Math.atan2(dot(cross(u1, v), w), dot(v, w)) * 180) / Math.PI;
 }
 
+function exportFilename(molName, fmt, ext) {
+  if (fmt === 'charmm_prm') return `${molName}_charmm.prm`;
+  if (fmt === 'gromacs_top_snippet') return `${molName}_topol.top`;
+  return `${molName}.${ext}`;
+}
+
 function renderExportCode(res) {
   if (!res) return;
   const text = res.outputs[state.activeExportFmt] || '';
   document.getElementById('code-viewer').textContent = text;
   const lines = text.split('\n').length;
   const suffix = state.lastRefineReport ? ' · QM-Refined' : '';
+  const fname = exportFilename(res.molecule.name, state.activeExportFmt, state.activeExportExt);
   document.getElementById('export-meta').textContent =
-    `${res.molecule.name}.${state.activeExportExt} · ${lines} lines${suffix}`;
+    `${fname} · ${lines} lines${suffix}`;
 
   const banner = document.getElementById('export-refined-banner');
   if (banner) {
@@ -1018,6 +1025,8 @@ function downloadCurrentTopologyZip() {
   const o = state.result.outputs;
   const entries = [
     { name: `${n}.str`, content: o.charmm_str },
+    { name: `${n}.rtf`, content: o.charmm_rtf },
+    { name: `${n}_charmm.prm`, content: o.charmm_prm },
     { name: `${n}.kekule.mol2`, content: o.cgenff_mol2 },
     { name: `${n}.itp`, content: o.gromacs_itp },
     { name: `${n}.prm`, content: o.gromacs_prm },
@@ -2502,7 +2511,8 @@ function bindUI() {
   document.getElementById('btn-dl-out').addEventListener('click', () => {
     if (!state.result) return;
     const text = state.result.outputs[state.activeExportFmt] || '';
-    downloadTextFile(`${state.result.molecule.name}.${state.activeExportExt}`, text);
+    const fname = exportFilename(state.result.molecule.name, state.activeExportFmt, state.activeExportExt);
+    downloadTextFile(fname, text);
   });
 
   document.getElementById('btn-dl-zip')?.addEventListener('click', downloadCurrentTopologyZip);
@@ -2562,6 +2572,8 @@ function bindUI() {
         const o = res.outputs;
         files.push(
           { name: `${folder}/${res.molecule.name}.str`, content: o.charmm_str },
+          { name: `${folder}/${res.molecule.name}.rtf`, content: o.charmm_rtf },
+          { name: `${folder}/${res.molecule.name}_charmm.prm`, content: o.charmm_prm },
           { name: `${folder}/${res.molecule.name}.itp`, content: o.gromacs_itp },
           { name: `${folder}/${res.molecule.name}.prm`, content: o.gromacs_prm },
           { name: `${folder}/${res.molecule.name}.gro`, content: o.gromacs_gro },
@@ -2720,7 +2732,7 @@ function bindUI() {
       const fmt = btn.dataset.refineFmt;
       const ext = btn.dataset.refineExt;
       const text = state.result.outputs[fmt] || '';
-      downloadTextFile(`${state.result.molecule.name}_refined.${ext}`, text);
+      downloadTextFile(exportFilename(`${state.result.molecule.name}_refined`, fmt, ext), text);
     });
   });
   document.getElementById('btn-refine-dl-csv')?.addEventListener('click', () => {
