@@ -402,14 +402,15 @@ impl KekuleEngine {
             stage: 7,
             key: "export".into(),
             title: "Multi-Format Synthesis".into(),
-            subtitle: "CHARMM .str/.rtf/.prm · GROMACS .itp/.prm/.gro · OpenMM .xml".into(),
+            subtitle: "CHARMM .str/.rtf/.prm/.pdb · GROMACS .itp/.prm/.gro · OpenMM .xml".into(),
             duration_us: d7,
-            highlight: "9 simulation-ready files generated".into(),
+            highlight: "10 simulation-ready files generated".into(),
             details: vec![
                 format!(
-                    "CHARMM .str ({} lines) + CHARMM-GUI .rtf ({} lines)",
-                    outputs.charmm_str.lines().count(),
-                    outputs.charmm_rtf.lines().count()
+                    "CHARMM-GUI .rtf ({} lines) + .pdb ({} lines) + .str ({} lines)",
+                    outputs.charmm_rtf.lines().count(),
+                    outputs.charmm_pdb.lines().count(),
+                    outputs.charmm_str.lines().count()
                 ),
                 format!(
                     "GROMACS .itp (funct 5 UB + funct 9 + vsites2): {} lines",

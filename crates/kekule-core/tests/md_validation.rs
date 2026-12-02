@@ -72,6 +72,54 @@ fn test_gromacs_and_openmm_topology_invariants() {
         assert!(res.outputs.charmm_prm.trim_end().ends_with("END"));
         assert!(!res.outputs.charmm_prm.contains("read param card"));
 
+        // 2a-pdb. Verify strict 78-column PDB v3.3 / CHARMM-GUI .pdb output
+        let real_atoms: Vec<_> = res
+            .molecule
+            .atoms
+            .iter()
+            .filter(|a| !a.is_lone_pair && a.element != "LP")
+            .collect();
+        let hetatm_lines: Vec<&str> = res
+            .outputs
+            .charmm_pdb
+            .lines()
+            .filter(|l| l.starts_with("HETATM"))
+            .collect();
+        assert_eq!(
+            hetatm_lines.len(),
+            real_atoms.len(),
+            "{}: .pdb should contain all real atoms and omit LP virtual sites",
+            name
+        );
+        for (line, atom) in hetatm_lines.iter().zip(real_atoms.iter()) {
+            assert_eq!(
+                line.len(),
+                78,
+                "{}: PDB HETATM line must be exactly 78 columns: '{}'",
+                name,
+                line
+            );
+            assert_eq!(line[12..16].trim(), atom.name);
+            assert_eq!(line[17..21].trim(), res.molecule.name);
+            let px: f64 = line[30..38].trim().parse().unwrap();
+            let py: f64 = line[38..46].trim().parse().unwrap();
+            let pz: f64 = line[46..54].trim().parse().unwrap();
+            assert!((px - atom.x).abs() < 0.002 && (py - atom.y).abs() < 0.002 && (pz - atom.z).abs() < 0.002);
+            assert_eq!(line[76..78].trim(), atom.element.to_uppercase());
+        }
+        assert!(res.outputs.charmm_pdb.contains("CONECT"));
+        assert!(res.outputs.charmm_pdb.trim_end().ends_with("END"));
+        // Verify Kekulé's own PDB parser round-trips the generated .pdb with exact atom & bond counts
+        let reparsed = kekule_core::graph::parse_pdb(&res.outputs.charmm_pdb).unwrap();
+        assert_eq!(reparsed.atoms.len(), real_atoms.len());
+        let real_bond_count = res
+            .molecule
+            .bonds
+            .iter()
+            .filter(|b| !res.molecule.atoms[b.a].is_lone_pair && !res.molecule.atoms[b.b].is_lone_pair)
+            .count();
+        assert_eq!(reparsed.bonds.len(), real_bond_count);
+
         // 2b. Verify .gro coordinates are strictly centered inside the positive cubic box
         for line in res
             .outputs

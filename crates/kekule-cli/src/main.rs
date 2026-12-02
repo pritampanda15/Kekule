@@ -176,6 +176,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         cli.out_dir.join(format!("{}_charmm.prm", stem)),
         &res.outputs.charmm_prm,
     )?;
+    fs::write(cli.out_dir.join(format!("{}.pdb", stem)), &res.outputs.charmm_pdb)?;
     fs::write(
         cli.out_dir.join(format!("{}.kekule.mol2", stem)),
         &res.outputs.cgenff_mol2,
@@ -275,7 +276,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     println!(
-        "Wrote {}.{{str,rtf,kekule.mol2,itp,prm,gro,xml}} + {}_charmm.prm + {}_topol.top -> {}",
+        "Wrote {}.{{str,rtf,pdb,kekule.mol2,itp,prm,gro,xml}} + {}_charmm.prm + {}_topol.top -> {}",
         stem,
         stem,
         stem,
@@ -409,6 +410,7 @@ fn run_refine_command(
         cli.out_dir.join(format!("{}_charmm.prm", stem)),
         &res.outputs.charmm_prm,
     )?;
+    fs::write(cli.out_dir.join(format!("{}.pdb", stem)), &res.outputs.charmm_pdb)?;
     fs::write(cli.out_dir.join(format!("{}.kekule.mol2", stem)), &res.outputs.cgenff_mol2)?;
     fs::write(cli.out_dir.join(format!("{}.itp", stem)), &res.outputs.gromacs_itp)?;
     fs::write(cli.out_dir.join(format!("{}.prm", stem)), &res.outputs.gromacs_prm)?;

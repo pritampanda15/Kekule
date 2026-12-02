@@ -1026,7 +1026,8 @@ pub fn sanitize_resname(raw: &str) -> String {
     let cleaned: String = raw
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
-        .take(6)
+        .map(|c| c.to_ascii_uppercase())
+        .take(4)
         .collect();
     if cleaned.is_empty() {
         "LIG".into()

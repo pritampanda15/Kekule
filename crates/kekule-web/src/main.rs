@@ -425,6 +425,7 @@ fn save_refined_bundle_to_disk(
         out_dir.join(format!("{}_charmm.prm", stem)),
         &res.outputs.charmm_prm,
     );
+    let _ = fs::write(out_dir.join(format!("{}.pdb", stem)), &res.outputs.charmm_pdb);
     let _ = fs::write(
         out_dir.join(format!("{}.kekule.mol2", stem)),
         &res.outputs.cgenff_mol2,

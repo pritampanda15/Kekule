@@ -88,6 +88,16 @@ impl PyParamOutput {
     }
 
     #[getter]
+    fn charmm_pdb(&self) -> &str {
+        &self.inner.outputs.charmm_pdb
+    }
+
+    #[getter]
+    fn pdb(&self) -> &str {
+        &self.inner.outputs.charmm_pdb
+    }
+
+    #[getter]
     fn gromacs_itp(&self) -> &str {
         &self.inner.outputs.gromacs_itp
     }
